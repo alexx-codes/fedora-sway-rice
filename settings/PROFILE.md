@@ -1,0 +1,50 @@
+# Settings app: performance baseline
+
+Measured 2026-11-09 on the ThinkPad X1 Carbon (Fedora 44, Python 3.14, GTK 4.22,
+libadwaita 1.9), warm file cache, on branch `settings-overhaul` after the lazy-page
+changes. Reproduce with `settings/tools/profile.py [runs] [idle_seconds]`.
+
+## Startup and memory (5 runs each, milliseconds since process creation)
+
+| metric | batch A median | batch B median | what it means |
+|---|---|---|---|
+| window_built | 399 (372-419) | 466 (397-690) | Python finished constructing the window |
+| mapped | 553 (509-569) | 718 (555-824) | window shown |
+| first_frame | 630 (579-650) | 818 (628-913) | first painted frame: what you perceive as "it opened" |
+| RSS after 3 s idle | 124 MiB | 123 MiB | resident memory, one process |
+
+Batch A and B differ by about 30 percent with the same code. Other processes were
+running (screenshots, a browser, an editor), so **treat anything under roughly
+200 ms as noise** and re-measure on an idle machine before drawing conclusions.
+Before the lazy-page work, window mapped took about 2000 ms (measured by polling
+`swaymsg get_tree`, so that figure has about 50 ms granularity).
+
+## Where the time goes (cProfile + `python -X importtime`, one run)
+
+| phase | time | owner |
+|---|---|---|
+| `import rice_settings.app` | about 180-197 ms | toolkit and interpreter |
+| of which `gi.repository.Adw` typelib load | about 80 ms | libadwaita |
+| of which `import gi` (pulls in `asyncio`, 55 ms) | about 68 ms | PyGObject |
+| `Adw.Application.register()` | about 131 ms | GTK/Adw/D-Bus init, display connect |
+| `Window()` construction (first page + sidebar) | **29 ms** | **our code** |
+| map + first frame (compositor round trip) | about 130-250 ms | GTK and sway |
+
+Conclusion: the Python we wrote is about 29 ms of roughly 630 to 820. The rest is
+the toolkit floor plus interpreter and `gi` import overhead. A Rust rewrite would
+remove only the interpreter and `gi`/`asyncio` import share (estimate 50-100 ms; not
+measured, no like-for-like benchmark exists); libadwaita's 80 ms and GTK init stay.
+This supports "Python first, re-measure after the foundation work".
+
+## Subprocess latencies (median of 5, read-only commands)
+
+`nmcli` about 22 ms, `bluetoothctl` 6 ms, `wpctl status` 22 ms,
+`swaymsg get_outputs/get_inputs` 1-2 ms, `fwupdmgr --version` 29 ms warm and
+1.3 s cold. None of these is the startup bottleneck now that pages are lazy and
+`system_info()` runs on a worker thread.
+
+## Not measured yet
+
+Wi-Fi scan/connect latency and Bluetooth connect latency (they change system
+state; they will be measured against the libnm/BlueZ rewrites in roadmap steps 3
+and 4, with your go-ahead before connecting to anything).
