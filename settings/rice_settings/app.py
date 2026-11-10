@@ -35,7 +35,7 @@ from . import backend as b  # noqa: E402
 from . import profiling  # noqa: E402
 from . import theme  # noqa: E402
 from .sidebar import Entry, Sidebar  # noqa: E402
-from .widgets import header_card  # noqa: E402
+from .widgets import RowSync, header_card, set_card_status  # noqa: E402
 
 APP_ID = "dev.rice.Settings"
 
@@ -682,111 +682,160 @@ def _wifi_icon(signal: int) -> str:
     return f"network-wireless-signal-{tier}-symbolic"
 
 
+class NetworkRow(Adw.ActionRow):
+    """One Wi-Fi network. Created once, then update()d in place by RowSync, so the
+    list never flickers when state changes."""
+
+    def __init__(self, on_connect, on_disconnect):
+        # use_markup=False: an SSID such as "Cafe & Bar" must be shown literally
+        super().__init__(use_markup=False)
+        self.data: dict | None = None
+        self._icon = Gtk.Image()
+        self.add_prefix(self._icon)
+        self._lock = Gtk.Image.new_from_icon_name("changes-prevent-symbolic")
+        self._lock.add_css_class("dim-label")
+        self._check = Gtk.Image.new_from_icon_name("emblem-ok-symbolic")
+        self._connect = Gtk.Button(label="Connect", valign=Gtk.Align.CENTER)
+        self._connect.connect("clicked", lambda btn: on_connect(btn, self.data))
+        self._disconnect = Gtk.Button(label="Disconnect", valign=Gtk.Align.CENTER)
+        self._disconnect.add_css_class("flat")
+        self._disconnect.connect("clicked", lambda btn: on_disconnect(btn, self.data))
+        for w in (self._lock, self._check, self._disconnect, self._connect):
+            self.add_suffix(w)
+
+    @property
+    def sort_key(self):
+        n = self.data
+        # signal in 10-point bands so rows do not jump around on every 1% wobble
+        return (not n["active"], not n["known"], -(n["signal"] // 10), n["ssid"].lower())
+
+    def update(self, n: dict) -> None:
+        self.data = n
+        self.set_title(n["ssid"])
+        bits = ["Connected" if n["active"] else "Saved" if n["known"] else "",
+                f"{n['signal']}%", n["security"] if n["secured"] else "open"]
+        self.set_subtitle("  ·  ".join(b_ for b_ in bits if b_))
+        self._icon.set_from_icon_name(_wifi_icon(n["signal"]))
+        self._lock.set_visible(n["secured"])
+        self._check.set_visible(n["active"])
+        self._disconnect.set_visible(n["active"])
+        self._connect.set_visible(not n["active"])
+
+
 class NetworkPage(BusyPage):
-    """Wi-Fi via nmcli.
+    """Wi-Fi via nmcli, laid out like macOS: a Wi-Fi switch, then Connected,
+    Saved and Other networks.
 
-    scripts/connect-wifi.sh is the rofi equivalent bound to the bar; it can't be
-    reused as a library (it's a rofi UI), so the nmcli calls are reimplemented
-    here through backend.run() like the rest of this app. Both poke waybar the
-    same way (RTMIN+8) after a state change.
-
-    Every nmcli read is gathered by backend.wifi_state() on a worker thread —
-    D-Bus can stall — and the page re-renders from that dict after each action
-    rather than tracking widget state.
+    Behaviour that matters for smoothness:
+    * Rows persist and update in place (RowSync); nothing is torn down and rebuilt.
+    * Opening the page shows NetworkManager's cached scan at once and does NOT
+      start a radio scan (saves battery and avoids a second redraw). Press Rescan,
+      or it scans once automatically if the cache is empty.
+    * Every nmcli read runs on a worker thread (backend.wifi_state()).
+    scripts/connect-wifi.sh is the rofi equivalent bound to the bar; both poke
+    waybar the same way (RTMIN+8) after a state change.
     """
 
     def __init__(self):
         super().__init__(title="Network", icon_name="network-wireless-symbolic")
-        self.add(header_card("wifi", "Network",
-                             "Wi-Fi networks and your current connection."))
-        self._init_groups()
+        self._header = header_card("wifi", "Network", "Checking Wi-Fi…")
+        self.add(self._header)
         self._known: set[str] = set()
-        self._placeholder("Wi-Fi")
+
+        self._top = Adw.PreferencesGroup(title="Wi-Fi")
+        self._switch = Adw.SwitchRow(title="Wi-Fi")
+        self._switch_id = self._switch.connect("notify::active", self._on_radio)
+        self._top.add(self._switch)
+        self._rescan = Gtk.Button(label="Rescan", valign=Gtk.Align.CENTER)
+        self._rescan.add_css_class("flat")
+        self._rescan.connect("clicked", self._on_refresh)
+        self._top.set_header_suffix(self._rescan)
+        self.add(self._top)
+
+        self._note = Adw.PreferencesGroup()
+        self._note_row = Adw.ActionRow(use_markup=False)
+        self._note.add(self._note_row)
+        self._note.set_visible(False)
+        self.add(self._note)
+
+        self._lists: dict[str, tuple[Adw.PreferencesGroup, RowSync]] = {}
+        for key, title, empty in (("connected", "Connected", ""),
+                                  ("saved", "Saved networks", ""),
+                                  ("other", "Other networks", "No networks found")):
+            sync = RowSync(lambda _item: NetworkRow(self._on_connect, self._on_disconnect),
+                           empty)
+            group = Adw.PreferencesGroup(title=title)
+            group.add(sync.listbox)
+            group.set_visible(False)
+            self.add(group)
+            self._lists[key] = (group, sync)
         GLib.idle_add(self._first_load)
 
+    # ---- loading ---------------------------------------------------------
     def _first_load(self):
-        # Show the cached scan immediately, then refresh it from a live rescan.
-        self.run_bg(None, None, b.wifi_state, None, then=self._render_then_rescan)
+        self.run_bg(None, None, b.wifi_state, None, then=self._first_state)
         return False
 
-    def _render_then_rescan(self, state):
-        self._render(state)
-        if state.get("ok") and state["radio"]:
-            self.run_bg(None, None, self._scan_state, None, then=self._render)
+    def _first_state(self, state):
+        self._update(state)
+        # only scan on open when there is nothing cached to show
+        if state.get("ok") and state["radio"] and not state["networks"]:
+            self.run_bg(None, None, self._scan_state, None, then=self._update)
 
     @staticmethod
     def _scan_state():
         b.wifi_rescan()  # no-op / quick error when the radio is off
         return b.wifi_state()
 
-    def _render(self, state):
-        self._clear_groups()
+    # ---- updating the widgets in place -----------------------------------
+    def _set_switch(self, on: bool) -> None:
+        """Set the switch without firing our own handler (that would toggle the radio)."""
+        self._switch.handler_block(self._switch_id)
+        self._switch.set_active(on)
+        self._switch.handler_unblock(self._switch_id)
+
+    def _show_note(self, title: str, subtitle: str = "") -> None:
+        self._note_row.set_title(title)
+        self._note_row.set_subtitle(subtitle)
+        self._note.set_visible(True)
+
+    def _update(self, state):
+        groups = [g for g, _s in self._lists.values()]
         if not state.get("ok"):
-            g = Adw.PreferencesGroup(title="Wi-Fi")
-            g.add(Adw.ActionRow(title="nmcli is not installed",
-                                subtitle="Install NetworkManager"))
-            self._add_group(g)
+            self._top.set_visible(False)
+            for g in groups:
+                g.set_visible(False)
+            self._show_note("NetworkManager is not available", "Install NetworkManager")
+            set_card_status(self._header, "NetworkManager is not available")
             return
-
-        radio_on = state["radio"]
+        self._top.set_visible(True)
+        radio, active = state["radio"], state["active"]
         self._known = state["known"]
-
-        top = Adw.PreferencesGroup(title="Wi-Fi")
-        sw = Adw.SwitchRow(title="Enable Wi-Fi", active=radio_on)
-        sw.connect("notify::active", self._on_radio)
-        top.add(sw)
-        self._add_group(top)
-
-        active = state["active"]
-        cur = Adw.PreferencesGroup(title="Current connection")
-        if active:
-            row = Adw.ActionRow(title=active["name"],
-                                subtitle=f"on {active['device']}")
-            btn = Gtk.Button(label="Disconnect", valign=Gtk.Align.CENTER)
-            btn.add_css_class("destructive-action")
-            btn.connect("clicked", self._on_disconnect, active["name"])
-            row.add_suffix(btn)
-            cur.add(row)
-        else:
-            cur.add(Adw.ActionRow(
-                title="Not connected",
-                subtitle="Wi-Fi is off" if not radio_on
-                else "No active Wi-Fi connection"))
-        self._add_group(cur)
-
-        if not radio_on:
+        self._set_switch(radio)
+        self._rescan.set_visible(radio)
+        set_card_status(self._header,
+                        f"Connected to {active['name']}" if active
+                        else "Wi-Fi is off" if not radio else "Not connected")
+        if not radio:
+            for g in groups:
+                g.set_visible(False)
+            self._show_note("Wi-Fi is off", "Turn it on to see nearby networks")
             return
+        self._note.set_visible(False)
+        nets = [{**n, "known": n["ssid"] in self._known} for n in state["networks"]]
+        split = {
+            "connected": [n for n in nets if n["active"]],
+            "saved": [n for n in nets if not n["active"] and n["known"]],
+            "other": [n for n in nets if not n["active"] and not n["known"]],
+        }
+        for key, items in split.items():
+            group, sync = self._lists[key]
+            count = sync.sync(items, key=lambda n: n["ssid"])
+            group.set_visible(count > 0 or key == "other")
 
-        nets = Adw.PreferencesGroup(title="Networks")
-        refresh = Gtk.Button(label="Rescan", valign=Gtk.Align.CENTER)
-        refresh.add_css_class("flat")
-        refresh.connect("clicked", self._on_refresh)
-        nets.set_header_suffix(refresh)
-        found = state["networks"]
-        if not found:
-            nets.add(Adw.ActionRow(title="No networks found"))
-        for n in found:
-            nets.add(self._net_row(n))
-        self._add_group(nets)
-
-    def _net_row(self, n):
-        sub = f"{n['signal']}%   ·   " + (n["security"] if n["secured"] else "open")
-        row = Adw.ActionRow(title=n["ssid"], subtitle=sub)
-        row.add_prefix(Gtk.Image.new_from_icon_name(_wifi_icon(n["signal"])))
-        if n["secured"]:
-            lock = Gtk.Image.new_from_icon_name("changes-prevent-symbolic")
-            lock.add_css_class("dim-label")
-            row.add_suffix(lock)
-        if n["active"]:
-            row.add_suffix(Gtk.Image.new_from_icon_name("emblem-ok-symbolic"))
-        else:
-            btn = Gtk.Button(label="Connect", valign=Gtk.Align.CENTER)
-            btn.connect("clicked", self._on_connect, n)
-            row.add_suffix(btn)
-        return row
-
+    # ---- actions ---------------------------------------------------------
     # Each action does its nmcli call, pokes waybar, then returns fresh state so
-    # the page re-renders from one worker round-trip.
+    # the page updates from one worker round-trip.
     def _run_action(self, widget, busy_label, act, ok_msg, err_prefix):
         def work():
             okd, out = act()
@@ -797,7 +846,7 @@ class NetworkPage(BusyPage):
         self.run_bg(widget, busy_label, work,
                     lambda okd, out, _st: (ok_msg if okd
                                            else f"{err_prefix}: {out}"),
-                    then=lambda r: self._render(r[2]))
+                    then=lambda r: self._update(r[2]))
 
     def _on_radio(self, row, _p):
         want = row.get_active()
@@ -805,30 +854,28 @@ class NetworkPage(BusyPage):
         def act():
             okd, out = b.set_wifi_radio(want)
             if okd and want:
-                b.wifi_rescan()  # fill the list before the re-render
+                b.wifi_rescan()  # fill the list before the update
             return okd, out
 
         self._run_action(row, None, act, None, "Could not toggle Wi-Fi")
 
     def _on_refresh(self, btn):
-        self.run_bg(btn, "Scanning…", self._scan_state, None,
-                    then=self._render)
+        self.run_bg(btn, "Scanning…", self._scan_state, None, then=self._update)
 
-    def _on_disconnect(self, btn, name):
-        self._run_action(btn, None, lambda: b.wifi_disconnect(name),
+    def _on_disconnect(self, btn, n):
+        self._run_action(btn, None, lambda: b.wifi_disconnect(n["ssid"]),
                          "Disconnected", "Could not disconnect")
 
     def _on_connect(self, btn, n):
-        if n["secured"] and n["ssid"] not in self._known:
+        if n["secured"] and not n["known"]:
             self._ask_password(n)
         else:
             self._connect(btn, n, None)
 
     def _connect(self, widget, n, password):
-        known = n["ssid"] in self._known
         self._run_action(
             widget, "Connecting…",
-            lambda: b.wifi_connect(n["ssid"], known, password),
+            lambda: b.wifi_connect(n["ssid"], n["known"], password),
             f"Connected to {n['ssid']}", "Could not connect")
 
     def _ask_password(self, n):
@@ -859,88 +906,137 @@ class NetworkPage(BusyPage):
 
 
 # ---------------------------------------------------------------- Bluetooth
-class BluetoothPage(BusyPage):
-    """Bluetooth via bluetoothctl — same tool as scripts/toggle-bluetooth.sh.
+class DeviceRow(Adw.ActionRow):
+    """One Bluetooth device; persists and updates in place (see RowSync)."""
 
-    The first state read is deferred onto a worker thread: when
-    bluetooth.service is stopped, bluetoothctl blocks on D-Bus activation, and
-    that must not freeze the window at startup. Every action re-reads state.
+    def __init__(self, on_action):
+        super().__init__(use_markup=False)
+        self.data: dict | None = None
+        self.add_prefix(Gtk.Image.new_from_icon_name("network-bluetooth-symbolic"))
+        self._check = Gtk.Image.new_from_icon_name("emblem-ok-symbolic")
+        self._forget = Gtk.Button(icon_name="user-trash-symbolic",
+                                  valign=Gtk.Align.CENTER, tooltip_text="Forget")
+        self._forget.add_css_class("flat")
+        self._forget.connect("clicked", lambda btn: on_action(btn, "forget", self.data))
+        self._buttons = {}
+        for name, label in (("pair", "Pair"), ("connect", "Connect"),
+                            ("disconnect", "Disconnect")):
+            btn = Gtk.Button(label=label, valign=Gtk.Align.CENTER)
+            btn.connect("clicked", lambda w, a=name: on_action(w, a, self.data))
+            self._buttons[name] = btn
+        for w in (self._check, self._forget, *self._buttons.values()):
+            self.add_suffix(w)
+
+    @property
+    def sort_key(self):
+        return (not self.data["connected"], self.data["name"].lower())
+
+    def update(self, d: dict) -> None:
+        self.data = d
+        self.set_title(d["name"])
+        state = "Connected" if d["connected"] else "Paired" if d["paired"] else "Not paired"
+        self.set_subtitle(f"{state}  ·  {d['mac']}")
+        self._check.set_visible(d["connected"])
+        self._forget.set_visible(d["paired"])
+        self._buttons["pair"].set_visible(not d["paired"])
+        self._buttons["connect"].set_visible(d["paired"] and not d["connected"])
+        self._buttons["disconnect"].set_visible(d["connected"])
+
+
+class BluetoothPage(BusyPage):
+    """Bluetooth via bluetoothctl, laid out like macOS: a switch, My Devices,
+    Nearby Devices. Rows update in place.
+
+    The first state read runs on a worker thread: when bluetooth.service is
+    stopped, bluetoothctl blocks on D-Bus activation and must not freeze the
+    window. No automatic scan on open (battery); press Scan for nearby devices.
     """
+
+    _ACTIONS = {"pair": (b.bt_pair, "paired"), "connect": (b.bt_connect, "connected"),
+                "disconnect": (b.bt_disconnect, "disconnected"),
+                "forget": (b.bt_forget, "forgotten")}
 
     def __init__(self):
         super().__init__(title="Bluetooth", icon_name="network-bluetooth-symbolic")
-        self.add(header_card("bluetooth", "Bluetooth",
-                             "Pair and connect headphones, keyboards and more."))
-        self._init_groups()
-        self._placeholder("Bluetooth")
+        self._header = header_card("bluetooth", "Bluetooth", "Checking Bluetooth…")
+        self.add(self._header)
+
+        self._top = Adw.PreferencesGroup(title="Bluetooth")
+        self._switch = Adw.SwitchRow(title="Bluetooth")
+        self._switch_id = self._switch.connect("notify::active", self._on_power)
+        self._top.add(self._switch)
+        self._scan = Gtk.Button(label="Scan", valign=Gtk.Align.CENTER)
+        self._scan.add_css_class("flat")
+        self._scan.connect("clicked", self._on_scan)
+        self._top.set_header_suffix(self._scan)
+        self.add(self._top)
+
+        self._note = Adw.PreferencesGroup()
+        self._note_row = Adw.ActionRow(use_markup=False)
+        self._note.add(self._note_row)
+        self._note.set_visible(False)
+        self.add(self._note)
+
+        self._lists: dict[str, tuple[Adw.PreferencesGroup, RowSync]] = {}
+        for key, title, empty in (("mine", "My devices", "No paired devices"),
+                                  ("nearby", "Nearby devices",
+                                   "Press Scan to look for devices")):
+            sync = RowSync(lambda _item: DeviceRow(self._on_action), empty)
+            group = Adw.PreferencesGroup(title=title)
+            group.add(sync.listbox)
+            group.set_visible(False)
+            self.add(group)
+            self._lists[key] = (group, sync)
         GLib.idle_add(self._refresh)
 
     def _refresh(self, _result=None):
-        self.run_bg(None, None, b.bt_state, None, then=self._render)
+        self.run_bg(None, None, b.bt_state, None, then=self._update)
         return False
 
-    def _render(self, state):
-        self._clear_groups()
+    def _set_switch(self, on: bool) -> None:
+        self._switch.handler_block(self._switch_id)
+        self._switch.set_active(on)
+        self._switch.handler_unblock(self._switch_id)
+
+    def _show_note(self, title: str, subtitle: str = "") -> None:
+        self._note_row.set_title(title)
+        self._note_row.set_subtitle(subtitle)
+        self._note.set_visible(True)
+
+    def _update(self, state):
+        groups = [g for g, _s in self._lists.values()]
         if not state.get("ok"):
-            g = Adw.PreferencesGroup(title="Bluetooth")
-            g.add(Adw.ActionRow(title="Unavailable",
-                                subtitle=state.get("reason", "")))
-            self._add_group(g)
+            self._top.set_visible(False)
+            for g in groups:
+                g.set_visible(False)
+            self._show_note("Bluetooth is unavailable", state.get("reason", ""))
+            set_card_status(self._header, "Bluetooth is unavailable")
             return
-
-        top = Adw.PreferencesGroup(title="Bluetooth")
-        sw = Adw.SwitchRow(title="Enable Bluetooth", active=state["powered"])
-        sw.connect("notify::active", self._on_power)
-        top.add(sw)
-        self._add_group(top)
-        if not state["powered"]:
+        self._top.set_visible(True)
+        powered = state["powered"]
+        self._set_switch(powered)
+        self._scan.set_visible(powered)
+        connected = [d["name"] for d in state["devices"] if d["connected"]]
+        set_card_status(self._header,
+                        "Bluetooth is off" if not powered
+                        else f"Connected to {connected[0]}" if len(connected) == 1
+                        else f"{len(connected)} devices connected" if connected
+                        else "Not connected")
+        if not powered:
+            for g in groups:
+                g.set_visible(False)
+            self._show_note("Bluetooth is off", "Turn it on to connect devices")
             return
+        self._note.set_visible(False)
+        split = {"mine": [d for d in state["devices"] if d["paired"]],
+                 "nearby": [d for d in state["devices"] if not d["paired"]]}
+        for key, items in split.items():
+            group, sync = self._lists[key]
+            sync.sync(items, key=lambda d: d["mac"])
+            group.set_visible(True)
 
-        paired = [d for d in state["devices"] if d["paired"]]
-        other = [d for d in state["devices"] if not d["paired"]]
-
-        pg = Adw.PreferencesGroup(title="Paired devices")
-        scan = Gtk.Button(label="Scan", valign=Gtk.Align.CENTER)
-        scan.add_css_class("flat")
-        scan.connect("clicked", self._on_scan)
-        pg.set_header_suffix(scan)
-        if not paired:
-            pg.add(Adw.ActionRow(title="No paired devices"))
-        for d in paired:
-            pg.add(self._device_row(d, paired=True))
-        self._add_group(pg)
-
-        if other:
-            og = Adw.PreferencesGroup(title="Available devices")
-            for d in other:
-                og.add(self._device_row(d, paired=False))
-            self._add_group(og)
-
-    def _device_row(self, d, paired):
-        row = Adw.ActionRow(title=d["name"], subtitle=d["mac"])
-        row.add_prefix(Gtk.Image.new_from_icon_name("network-bluetooth-symbolic"))
-        if not paired:
-            self._suffix_button(row, "Pair", b.bt_pair, d, "paired")
-            return row
-        if d["connected"]:
-            row.add_suffix(Gtk.Image.new_from_icon_name("emblem-ok-symbolic"))
-            self._suffix_button(row, "Disconnect", b.bt_disconnect, d,
-                                "disconnected")
-        else:
-            self._suffix_button(row, "Connect", b.bt_connect, d, "connected")
-        forget = Gtk.Button(icon_name="user-trash-symbolic",
-                            valign=Gtk.Align.CENTER, tooltip_text="Forget")
-        forget.add_css_class("flat")
-        forget.connect("clicked", self._act, b.bt_forget, d, "forgotten")
-        row.add_suffix(forget)
-        return row
-
-    def _suffix_button(self, row, label, fn, d, past):
-        btn = Gtk.Button(label=label, valign=Gtk.Align.CENTER)
-        btn.connect("clicked", self._act, fn, d, past)
-        row.add_suffix(btn)
-
-    def _act(self, widget, fn, d, past):
+    def _on_action(self, widget, action, d):
+        fn, past = self._ACTIONS[action]
         self.run_bg(widget, "…", lambda: fn(d["mac"]),
                     lambda okd, out: f"{d['name']}: {past}" if okd
                     else f"{d['name']}: {out}", then=self._refresh)
