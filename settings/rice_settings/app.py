@@ -35,7 +35,9 @@ from gi.repository import Adw, Gdk, GdkPixbuf, GLib, GObject, Gtk  # noqa: E402
 
 from . import backend as b  # noqa: E402
 from . import backend_battery as bbat  # noqa: E402
+from . import backend_defaults as bdef  # noqa: E402
 from . import backend_health as bh  # noqa: E402
+from . import backend_keyboard as kb  # noqa: E402
 from . import backend_security as bs  # noqa: E402
 from . import backend_updates as bu  # noqa: E402
 from . import profiling  # noqa: E402
@@ -562,6 +564,24 @@ class KeyboardPage(Adw.PreferencesPage):
         self.add(header_card("keyboard", "Keyboard",
                              "Shortcuts, and a live key tester."))
 
+        # Caps Lock / Compose key, saved as sway xkb_options (backend_keyboard)
+        caps_i, comp_i = kb.parse_options(kb.current_options())
+        opts = Adw.PreferencesGroup(
+            title="Keyboard options",
+            description="Applied immediately and kept across restarts.")
+        self._caps = Adw.ComboRow(title="Caps Lock key acts as")
+        self._caps.set_model(Gtk.StringList.new([l for l, _t in kb.CAPS_CHOICES]))
+        self._caps.set_selected(caps_i)
+        self._compose = Adw.ComboRow(
+            title="Compose key", subtitle="Press it, then two keys, to type symbols "
+                                          "such as \u00e9 or \u00a9")
+        self._compose.set_model(Gtk.StringList.new([l for l, _t in kb.COMPOSE_CHOICES]))
+        self._compose.set_selected(comp_i)
+        for row in (self._caps, self._compose):
+            row.connect("notify::selected", self._on_options)   # connected AFTER set_selected
+            opts.add(row)
+        self.add(opts)
+
         t = Adw.PreferencesGroup(
             title="Key tester",
             description="Press any key — including the F-row and Fn combos — "
@@ -587,6 +607,11 @@ class KeyboardPage(Adw.PreferencesPage):
             for r in rows:
                 g.add(Adw.ActionRow(title=r["keys"], subtitle=r["description"]))
             self.add(g)
+
+    def _on_options(self, *_a):
+        okd, out = kb.apply_choices(self._caps.get_selected(), self._compose.get_selected())
+        if not okd:
+            toast(self, f"Could not change keyboard options: {out}")
 
     def _on_key(self, _c, keyval, keycode, state):
         name = Gdk.keyval_name(keyval) or f"0x{keyval:x}"
@@ -1699,6 +1724,36 @@ class FirewallPage(BusyPage):
         dlg.present(self.get_root())
 
 
+# ---------------------------------------------------------------- Defaults
+class DefaultsPage(Adw.PreferencesPage):
+    """Which program opens each kind of file or link. Saved by GIO into
+    ~/.config/mimeapps.list, the file every desktop and xdg-open reads."""
+
+    def __init__(self):
+        super().__init__(title="Default apps", icon_name="emblem-default-symbolic")
+        self.add(header_card("defaults", "Default apps",
+                             "Which program opens each kind of file or link."))
+        group = Adw.PreferencesGroup(title="Applications")
+        for label, mimes in bdef.GROUPS:
+            apps = bdef.apps_for(mimes[0])
+            if not apps:
+                continue
+            row = Adw.ComboRow(title=label, use_markup=False)
+            row.set_model(Gtk.StringList.new([a.get_display_name() for a in apps]))
+            current = bdef.current_default(mimes[0])
+            ids = [a.get_id() for a in apps]
+            if current in ids:
+                row.set_selected(ids.index(current))
+            row.connect("notify::selected", self._on_changed, label, ids, mimes)
+            group.add(row)
+        self.add(group)
+
+    def _on_changed(self, row, _p, label, ids, mimes):
+        okd, out = bdef.set_default(ids[row.get_selected()], mimes)
+        toast(self, f"{label}: {row.get_selected_item().get_string()}" if okd
+              else f"Could not change {label}: {out}")
+
+
 # ---------------------------------------------------------------- Appearance
 class AppearancePage(Adw.PreferencesPage):
     """Live dials for the window's glass look.
@@ -1812,9 +1867,10 @@ PAGE_META = (
     (AppearancePage, Entry("Appearance", "appearance", 1, "opacity transparency glass tint colour theme dark")),
     (DisplayPage, Entry("Display", "display", 1, "monitor resolution scale refresh rotation")),
     (AudioPage, Entry("Sound", "sound", 1, "audio volume speakers microphone output input")),
-    (KeyboardPage, Entry("Keyboard", "keyboard", 2, "shortcuts keybindings keys")),
+    (KeyboardPage, Entry("Keyboard", "keyboard", 2, "shortcuts keybindings keys caps lock compose layout")),
     (InputPage, Entry("Input", "input", 2, "touchpad mouse tap scroll trackpoint")),
     (PowerPage, Entry("Power", "power", 2, "battery profile lid suspend")),
+    (DefaultsPage, Entry("Default apps", "defaults", 2, "browser pdf editor files open with mime")),
     (SecurityPage, Entry("Security", "security", 3, "protection checklist encryption secure boot selinux")),
     (FirewallPage, Entry("Firewall", "firewall", 3, "ports listening network exposed services open")),
     (UpdatesPage, Entry("Updates", "updates", 4, "software packages upgrade security patches dnf flatpak")),
