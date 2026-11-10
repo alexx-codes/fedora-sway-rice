@@ -39,6 +39,7 @@ from . import backend_defaults as bdef  # noqa: E402
 from . import backend_fingerprint as bfp  # noqa: E402
 from . import backend_backup as bbk  # noqa: E402
 from . import backend_health as bh  # noqa: E402
+from . import backend_shortcuts as bsc  # noqa: E402
 from . import backend_nightlight as bnl  # noqa: E402
 from . import backend_privacy as bpriv  # noqa: E402
 from . import backend_keyboard as kb  # noqa: E402
@@ -606,14 +607,172 @@ class KeyboardPage(Adw.PreferencesPage):
         self.add_controller(keys)
         self.set_focusable(True)
 
+        # --- editable shortcuts -------------------------------------------------
+        self._edit_group = Adw.PreferencesGroup(
+            title="Shortcuts",
+            description="Press Change to give a shortcut new keys. Every change is checked by "
+                        "sway, backed up, and can be undone. Changes are saved in "
+                        "~/.config/rice/keybinds.tsv; copy that file into the repo to keep it "
+                        "when you re-run install.sh.")
+        self._undo_row = Adw.ActionRow(title="Undo the last change", use_markup=False,
+                                       subtitle="Put back the shortcuts as they were before your last edit")
+        self._undo_btn = Gtk.Button(label="Undo", valign=Gtk.Align.CENTER)
+        self._undo_btn.connect("clicked", self._on_undo)
+        self._undo_row.add_suffix(self._undo_btn)
+        self._edit_group.add(self._undo_row)
+        self.add(self._edit_group)
+        self._bind_groups: list[Adw.PreferencesGroup] = []
+        self._shortcut_rows = []
+        self._build_bindings()
+
+    def _build_bindings(self):
+        for g in self._bind_groups:
+            self.remove(g)
+        self._bind_groups = []
+        rows = bsc.read_rows()
+        self._shortcut_rows = rows
+        self._undo_row.set_visible(bsc.latest_backup() is not None)
         by_cat: dict[str, list[dict]] = {}
-        for row in b.keybinds():
-            by_cat.setdefault(row["category"], []).append(row)
-        for cat, rows in by_cat.items():
+        for r in rows:
+            if "hide" not in r["flags"]:
+                by_cat.setdefault(r["cat"], []).append(r)
+        for cat, items in by_cat.items():
             g = Adw.PreferencesGroup(title=GLib.markup_escape_text(cat))
-            for r in rows:
-                g.add(Adw.ActionRow(title=r["keys"], subtitle=r["description"]))
+            for r in items:
+                row = Adw.ActionRow(title=r["keys"], subtitle=r["desc"], use_markup=False)
+                if bsc.is_editable(r):
+                    btn = Gtk.Button(label="Change\u2026", valign=Gtk.Align.CENTER)
+                    btn.add_css_class("flat")
+                    btn.connect("clicked", lambda _b, r=r: self._on_change(r))
+                    row.add_suffix(btn)
+                g.add(row)
             self.add(g)
+            self._bind_groups.append(g)
+
+    # ---- changing one shortcut ---------------------------------------------------
+    _MODIFIER_KEYS = {"Shift_L", "Shift_R", "Control_L", "Control_R", "Alt_L", "Alt_R", "Super_L",
+                      "Super_R", "Meta_L", "Meta_R", "Hyper_L", "Hyper_R", "ISO_Level3_Shift",
+                      "Caps_Lock", "Num_Lock"}
+
+    def _base_keyname(self, keyval, keycode):
+        """Key name as sway wants it: the unshifted key on the same physical key (so
+        Shift+1 is recorded as '1', not 'exclam')."""
+        try:
+            ok, keys, keyvals = Gdk.Display.get_default().map_keycode(keycode)
+            if ok:
+                for k, v in zip(keys, keyvals):
+                    if k.group == 0 and k.level == 0:
+                        return Gdk.keyval_name(v)
+        except Exception:
+            pass
+        return Gdk.keyval_name(Gdk.keyval_to_lower(keyval))
+
+    def _on_change(self, row):
+        dlg = Adw.AlertDialog(heading="Change shortcut",
+                              body=f"{row['desc']}\n\nType the new keys, for example "
+                                   f"$mod+Shift+a, or press Capture and then the keys.")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        line = Gtk.Box(spacing=8)
+        entry = Gtk.Entry(text=row["keys"], hexpand=True)
+        capture = Gtk.ToggleButton(label="Capture")
+        line.append(entry)
+        line.append(capture)
+        msg = Gtk.Label(label="", xalign=0, wrap=True)
+        msg.add_css_class("dim-label")
+        box.append(line)
+        box.append(msg)
+        dlg.set_extra_child(box)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("apply", "Change")
+        dlg.set_response_appearance("apply", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_close_response("cancel")
+
+        def validate(*_a):
+            text = entry.get_text()
+            bad = bsc.check_keys(self._shortcut_rows, row["line"], text)
+            msg.set_label(bad)
+            dlg.set_response_enabled("apply", not bad and text != row["keys"])
+
+        entry.connect("changed", validate)
+        validate()
+
+        ctl = Gtk.EventControllerKey()
+        ctl.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+
+        def on_key(_c, keyval, keycode, state):
+            if not capture.get_active():
+                return False
+            name = Gdk.keyval_name(keyval) or ""
+            if name in self._MODIFIER_KEYS:
+                return True                      # wait for the real key
+            capture.set_active(False)
+            if name == "Escape":
+                return True                      # Esc cancels the capture, it is never recorded
+            mods = [m for m, f in (("$mod", Gdk.ModifierType.SUPER_MASK),
+                                   ("Ctrl", Gdk.ModifierType.CONTROL_MASK),
+                                   ("Alt", Gdk.ModifierType.ALT_MASK),
+                                   ("Shift", Gdk.ModifierType.SHIFT_MASK)) if state & f]
+            entry.set_text("+".join(mods + [self._base_keyname(keyval, keycode)]))
+            return True
+
+        ctl.connect("key-pressed", on_key)
+        box.add_controller(ctl)
+        capture.connect("toggled", lambda b: (msg.set_label("Press the new shortcut now (Esc cancels)")
+                                              if b.get_active() else validate()))
+
+        def on_resp(_d, resp):
+            if resp == "apply":
+                self._run_rebind(row, entry.get_text().strip(), False)
+
+        dlg.connect("response", on_resp)
+        dlg.present(self.get_root())
+
+    def _run_rebind(self, row, new_keys, confirmed):
+        import threading
+
+        def work():
+            res = bsc.apply_rebind(row["line"], row["keys"], row["cmd"], new_keys,
+                                   confirm_pending=confirmed)
+            GLib.idle_add(done, res)
+
+        def done(res):
+            if res["pending"]:
+                self._confirm_pending(row, new_keys, res["pending"])
+            else:
+                toast(self, res["message"] if res["ok"] else f"Not changed: {res['message']}")
+                self._build_bindings()
+            return False
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _confirm_pending(self, row, new_keys, pending):
+        shown = "\n".join(pending[:10]) + (f"\n\u2026and {len(pending) - 10} more" if len(pending) > 10 else "")
+        dlg = Adw.AlertDialog(
+            heading="Other shortcut changes are waiting",
+            body="Your keybinds.tsv has changes that are not active in sway yet. Saving will "
+                 "switch all of them on, not just yours:\n\n" + shown)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("go", "Apply all")
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.set_close_response("cancel")
+        dlg.connect("response", lambda _d, r: self._run_rebind(row, new_keys, True) if r == "go" else None)
+        dlg.present(self.get_root())
+
+    def _on_undo(self, btn):
+        import threading
+        btn.set_sensitive(False)
+
+        def work():
+            res = bsc.undo_last()
+            GLib.idle_add(done, res)
+
+        def done(res):
+            btn.set_sensitive(True)
+            toast(self, res["message"])
+            self._build_bindings()
+            return False
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _on_options(self, *_a):
         okd, out = kb.apply_choices(self._caps.get_selected(), self._compose.get_selected())
