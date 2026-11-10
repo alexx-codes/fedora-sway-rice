@@ -14,6 +14,14 @@
 set $mod Mod4
 set $term kitty
 
+# sway's built-in wallpaper spawner is DISABLED ("-" = no command, see sway(5)).
+# wallpaper-daemon.service (swaybg/swww) draws the wallpaper. Without this line,
+# every `swaymsg reload` (a theme change, $mod+Shift+R) made sway start a second,
+# argument-less swaybg next to the daemon's: two processes, the stray one hidden
+# under or over your picture.
+swaybg_command -
+
+
 font pango:JetBrainsMono Nerd Font 10.5
 
 # Fedora ships session integration drop-ins here (sway-systemd: starts
