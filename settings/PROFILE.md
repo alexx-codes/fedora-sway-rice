@@ -90,3 +90,38 @@ cProfile showed the extra 73 ms was SVG rasterisation of 9 glyphs on the UI thre
 (about 8 ms each). A PNG cache in ~/.cache/rice-settings/glyphs brings that to about
 1 ms each, so the restyle costs roughly 30 ms in total. `Window()` itself is now
 about 30 ms of Python again. Target ("about 0.5 s") holds.
+
+## Choppiness diagnosis: renderer vs smoothness (2026-11-09)
+
+Max reported the restyled window "feels choppy". `tools/scroll-bench.py` scrolls the
+Wallpaper page (the only page long enough to scroll) at 1400 px/s for 6 s and records
+GTK frame-clock deltas. At 60 Hz a frame budget is 16.7 ms. Machine state: **on
+battery, governor `powersave`, EPP `balance_power`** (the slow case, on purpose).
+2 runs per row, medians:
+
+| renderer | thumbs | fps | p50 ms | p95 ms | p99 ms | max ms | frames >20 ms | CPU (% of one core) |
+|---|---|---|---|---|---|---|---|---|
+| **cairo** (software) | rounded+shadow | 29 | 33.5 | 49.8 | 58.1 | 58.5 | 166 | **146** |
+| cairo | flat (no round/shadow) | 32 | 32.9 | 46.6 | 49.2 | 50.0 | 166 | 153 |
+| **ngl** (GPU) | rounded+shadow | 60 | 16.7 | 16.7 | 16.7 | 75.0 | 2 | 18 |
+| ngl | flat | 76* | 16.7 | 16.7 | 16.7 | 16.7 | 0 | 23 |
+| **vulkan** (GPU) | rounded+shadow | 60 | 16.7 | 16.7 | 16.7 | 25.0 | 0 | 15 |
+
+*frame counter includes a few extra frames; the 16.7 ms p50/p99 is the real signal.
+
+Findings: the cause was the software renderer I chose on 2026-11-09 for startup
+speed (see the earlier cairo experiment), not the CSS: removing rounded corners and
+shadows barely helps cairo. On this CPU (low clocks on battery) software rendering
+cannot reach 30 fps. Network and Sound pages fit in the window and do not scroll, so
+they have no scroll benchmark.
+
+Startup and memory by renderer (interleaved, 6 rounds, first_frame median):
+
+| renderer | first_frame | range | RSS |
+|---|---|---|---|
+| cairo | 508 ms | 501-516 | 93 MiB |
+| ngl | 625 ms | 609-656 | 140 MiB |
+| **vulkan (now default)** | **591 ms** | 581-603 | 123 MiB |
+
+Decision: default `GSK_RENDERER=vulkan` (about +80 ms and +30 MiB for a locked 60 fps).
+This supersedes the earlier "use cairo" experiment above for the shipped app.

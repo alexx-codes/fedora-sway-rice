@@ -14,13 +14,15 @@ import os
 import threading
 from pathlib import Path
 
-# Software (cairo) rendering: measured about 80 ms faster to first frame than
-# the default GPU renderer on this machine (median 520 vs 602 ms, interleaved
-# A/B, 6 runs each; see PROFILE.md). A settings window is plain widgets, so the
-# GPU pipeline setup cost buys nothing. setdefault() lets you override it:
-#   GSK_RENDERER=ngl rice-settings
+# Renderer choice, with the evidence (settings/PROFILE.md, tools/scroll-bench.py):
+#   cairo  (software): fastest start (508 ms) but SCROLLING IS CHOPPY, about 30 fps
+#                      with 50 ms p95 frame time and 150% of a CPU core.
+#   vulkan (GPU):      591 ms start, 123 MiB, a locked 60 fps at about 15% CPU.
+#   ngl    (GPU):      625 ms start, 140 MiB, 60 fps but one 75 ms hitch.
+# Smoothness wins once the window is open, so vulkan is the default. setdefault()
+# lets you override it: GSK_RENDERER=cairo rice-settings
 # Must be set before GTK initialises, i.e. before the gi imports below.
-os.environ.setdefault("GSK_RENDERER", "cairo")
+os.environ.setdefault("GSK_RENDERER", "vulkan")
 
 import gi  # noqa: E402
 
