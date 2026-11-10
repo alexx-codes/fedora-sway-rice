@@ -1113,7 +1113,8 @@ def install_style() -> None:
     provider = Gtk.CssProvider()
     provider.connect("parsing-error",
                      lambda _p, sec, err: print(f"style.css: {sec.to_string()}: {err}"))
-    provider.load_from_string(theme.build_css(theme.load_palette()))
+    provider.load_from_string(
+        theme.build_css(theme.load_palette(), theme.load_appearance()))
     Gtk.StyleContext.add_provider_for_display(
         Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
     Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
