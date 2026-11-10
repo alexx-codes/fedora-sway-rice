@@ -36,6 +36,7 @@ from gi.repository import Adw, Gdk, GdkPixbuf, GLib, GObject, Gtk  # noqa: E402
 from . import backend as b  # noqa: E402
 from . import backend_battery as bbat  # noqa: E402
 from . import backend_health as bh  # noqa: E402
+from . import backend_security as bs  # noqa: E402
 from . import backend_updates as bu  # noqa: E402
 from . import profiling  # noqa: E402
 from . import theme  # noqa: E402
@@ -1504,6 +1505,200 @@ class UpdatesPage(BusyPage):
             toast(self, "No terminal found. Run: sudo dnf upgrade")
 
 
+# ---------------------------------------------------------------- Security
+class CheckRow(Adw.ActionRow):
+    """One line of the security checklist: icon by status, detail, optional 'Open'."""
+
+    _ICONS = {"ok": "emblem-ok-symbolic", "warn": "dialog-warning-symbolic",
+              "info": "dialog-information-symbolic"}
+
+    def __init__(self, on_open):
+        super().__init__(use_markup=False)
+        self.data: dict | None = None
+        self.set_subtitle_lines(3)
+        self._icon = Gtk.Image()
+        self.add_prefix(self._icon)
+        self._open = Gtk.Button(label="Open", valign=Gtk.Align.CENTER)
+        self._open.add_css_class("flat")
+        self._open.connect("clicked", lambda _b: on_open(self.data["go"]))
+        self.add_suffix(self._open)
+
+    @property
+    def sort_key(self):
+        return ({"warn": 0, "info": 1, "ok": 2}[self.data["status"]], self.data["title"])
+
+    def update(self, c: dict) -> None:
+        self.data = c
+        self.set_title(c["title"])
+        self.set_subtitle(c["detail"])
+        self._icon.set_from_icon_name(self._ICONS[c["status"]])
+        self._open.set_visible(bool(c["go"]) and c["status"] != "ok")
+
+
+class SecurityPage(BusyPage):
+    """A plain checklist of basic protections, each marked OK, Needs attention or
+    Info, with a link to the page that helps. Facts come from backend_security
+    (worker thread, a few seconds); nothing here changes the system."""
+
+    def __init__(self):
+        super().__init__(title="Security", icon_name="security-high-symbolic")
+        self._header = header_card("security", "Security", "Checking\u2026")
+        self.add(self._header)
+        top = Adw.PreferencesGroup()
+        row = Adw.ActionRow(title="Run the checks again", use_markup=False)
+        self._again = Gtk.Button(label="Check again", valign=Gtk.Align.CENTER)
+        self._again.connect("clicked", lambda _b: self._run(self._again))
+        row.add_suffix(self._again)
+        top.add(row)
+        self.add(top)
+        self._sync = RowSync(lambda _c: CheckRow(self._go))
+        group = Adw.PreferencesGroup(title="Checks")
+        group.add(self._sync.listbox)
+        self.add(group)
+        GLib.idle_add(self._run, None)
+
+    def _run(self, widget):
+        self.run_bg(widget, "Checking\u2026", bs.collect, None, then=self._update)
+        return False
+
+    def _update(self, result):
+        checks = result["checks"]
+        warns = sum(c["status"] == "warn" for c in checks)
+        set_card_status(self._header, "Everything basic looks fine" if not warns
+                        else f"{warns} thing{'s' if warns != 1 else ''} to review")
+        self._sync.sync(checks, key=lambda c: c["key"])
+
+    def _go(self, title):
+        root = self.get_root()
+        if root is not None and hasattr(root, "go_to"):
+            root.go_to(title)
+
+
+class PortRow(Adw.ActionRow):
+    """One program listening on the network."""
+
+    def __init__(self, on_stop):
+        super().__init__(use_markup=False)
+        self.data: dict | None = None
+        self.set_subtitle_lines(3)
+        self._icon = Gtk.Image()
+        self.add_prefix(self._icon)
+        self._stop = Gtk.Button(label="Stop", valign=Gtk.Align.CENTER)
+        self._stop.connect("clicked", lambda btn: on_stop(btn, self.data))
+        self.add_suffix(self._stop)
+
+    @property
+    def sort_key(self):
+        d = self.data
+        return ({"all": 0, "interface": 1, "loopback": 2}[d["exposure"]], d["port"], d["proto"])
+
+    def update(self, d: dict) -> None:
+        self.data = d
+        name = d["program"] or "Unknown program"
+        self.set_title(f"{name}  \u00b7  {d['proto'].upper()} {d['port']}")
+        where = {"all": "Reachable on every network the computer is on",
+                 "interface": f"Reachable on {d['address']}",
+                 "loopback": "This computer only"}[d["exposure"]]
+        notes = []
+        if d["program"] is None:
+            notes.append("Belongs to another user, so it cannot be named without root.")
+        if d.get("stale"):
+            notes.append("Its program was removed, so this is old code still running.")
+        self.set_subtitle(where + ("\n" + " ".join(notes) if notes else ""))
+        self._icon.set_from_icon_name("emblem-ok-symbolic" if d["exposure"] == "loopback"
+                                      else "dialog-warning-symbolic")
+        self._stop.set_visible(bool(d.get("stale")))
+
+
+class FirewallPage(BusyPage):
+    """The firewall state and every program listening on the network.
+
+    Read-only except 'Stop' on an old program whose files were deleted (re-checked
+    in backend_security before anything is signalled). Names are only available for
+    your own programs; others are shown as unknown, never guessed."""
+
+    def __init__(self):
+        super().__init__(title="Firewall", icon_name="security-medium-symbolic")
+        self._header = header_card("firewall", "Firewall and ports", "Checking\u2026")
+        self.add(self._header)
+        fw = Adw.PreferencesGroup(title="Firewall")
+        self._state_row = Adw.ActionRow(title="Status", use_markup=False)
+        fw.add(self._state_row)
+        rules = Adw.ActionRow(
+            title="Rules and zone", use_markup=False,
+            subtitle="Reading them needs administrator access, so this opens a terminal "
+                     "where you run sudo yourself.")
+        btn = Gtk.Button(label="Show in terminal", valign=Gtk.Align.CENTER)
+        btn.connect("clicked", self._on_rules)
+        rules.add_suffix(btn)
+        fw.add(rules)
+        self.add(fw)
+
+        self._local = Adw.SwitchRow(title="Also show local-only listeners",
+                                    subtitle="Programs that only talk to this computer")
+        self._local.connect("notify::active", lambda *_: self._render())
+        self._sync = RowSync(lambda _d: PortRow(self._on_stop), "Nothing is listening")
+        group = Adw.PreferencesGroup(
+            title="Listening programs",
+            description="Programs waiting for connections. Anything not marked "
+                        "'this computer only' can be reached from your network.")
+        group.add(self._local)
+        group.add(self._sync.listbox)
+        self.add(group)
+        self._result = None
+        GLib.idle_add(self._run, None)
+
+    def _run(self, widget):
+        self.run_bg(widget, None, bs.collect, None, then=self._got)
+        return False
+
+    def _got(self, result):
+        self._result = result
+        self._render()
+
+    def _render(self):
+        if self._result is None:
+            return
+        facts = self._result["facts"]
+        fw = facts["firewall"]
+        stale_pids = {s["pid"] for s in facts["stale"]}
+        ports = [dict(p, stale=p["pid"] in stale_pids) for p in facts["ports"]]
+        shown = ports if self._local.get_active() else [p for p in ports if p["exposure"] != "loopback"]
+        exposed = sum(p["exposure"] != "loopback" for p in ports)
+        set_card_status(self._header,
+                        ("Firewall on" if fw["running"] else "Firewall off")
+                        + f"  \u00b7  {exposed} program{'s' if exposed != 1 else ''} listening on the network")
+        self._state_row.set_subtitle(
+            "Running" if fw["running"] else "Installed but not running" if fw["available"]
+            else "Not installed")
+        self._sync.sync(shown, key=lambda p: (p["proto"], p["port"], p["program"], p["exposure"]))
+
+    def _on_rules(self, _btn):
+        if not bs.open_firewall_terminal():
+            toast(self, "No terminal found. Run: sudo firewall-cmd --list-all")
+
+    def _on_stop(self, btn, d):
+        dlg = Adw.AlertDialog(
+            heading=f"Stop {d['program']}?",
+            body=f"{d['program']} was removed from this computer but is still running "
+                 f"(process {d['pid']}). Stopping it closes port {d['port']}. It will "
+                 f"not come back unless something starts it again.")
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("stop", "Stop it")
+        dlg.set_response_appearance("stop", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.set_close_response("cancel")
+
+        def on_resp(_d, resp):
+            if resp == "stop":
+                self.run_bg(btn, "Stopping\u2026", lambda: bs.stop_stale(d["pid"]),
+                            lambda okd: f"Stopped {d['program']}" if okd
+                            else "Could not stop it (it may already have exited)",
+                            then=lambda _r: self._run(None))
+
+        dlg.connect("response", on_resp)
+        dlg.present(self.get_root())
+
+
 # ---------------------------------------------------------------- Appearance
 class AppearancePage(Adw.PreferencesPage):
     """Live dials for the window's glass look.
@@ -1620,9 +1815,11 @@ PAGE_META = (
     (KeyboardPage, Entry("Keyboard", "keyboard", 2, "shortcuts keybindings keys")),
     (InputPage, Entry("Input", "input", 2, "touchpad mouse tap scroll trackpoint")),
     (PowerPage, Entry("Power", "power", 2, "battery profile lid suspend")),
-    (UpdatesPage, Entry("Updates", "updates", 3, "software packages upgrade security patches dnf flatpak")),
-    (HealthPage, Entry("Health", "health", 3, "problems errors failed services duplicate processes logs")),
-    (SystemPage, Entry("System", "system", 3, "about info hardware kernel memory")),
+    (SecurityPage, Entry("Security", "security", 3, "protection checklist encryption secure boot selinux")),
+    (FirewallPage, Entry("Firewall", "firewall", 3, "ports listening network exposed services open")),
+    (UpdatesPage, Entry("Updates", "updates", 4, "software packages upgrade security patches dnf flatpak")),
+    (HealthPage, Entry("Health", "health", 4, "problems errors failed services duplicate processes logs")),
+    (SystemPage, Entry("System", "system", 4, "about info hardware kernel memory")),
 )
 PAGES = tuple(m[0] for m in PAGE_META)
 
@@ -1669,6 +1866,7 @@ class Window(Adw.ApplicationWindow):
                 split.set_show_sidebar(False)
 
         sidebar = Sidebar([entry for _cls, entry in PAGE_META], on_select)
+        self._sidebar = sidebar
         sidebar_header = Adw.HeaderBar(show_end_title_buttons=False,
                                        title_widget=Gtk.Label(label=""))
         sidebar_view = Adw.ToolbarView()
@@ -1690,6 +1888,13 @@ class Window(Adw.ApplicationWindow):
         self.toaster.set_child(split)
         self.set_content(self.toaster)
         profiling.watch_window(self)  # no-op unless RICE_SETTINGS_PROFILE=1
+
+    def go_to(self, title: str) -> None:
+        """Switch to the page with this sidebar title (used by 'Open' links)."""
+        for i, (_cls, entry) in enumerate(PAGE_META):
+            if entry.title == title:
+                self._sidebar.select(i)
+                return
 
 
 _STYLE: dict = {"provider": None}
