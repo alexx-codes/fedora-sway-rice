@@ -38,6 +38,7 @@ from . import backend_battery as bbat  # noqa: E402
 from . import backend_defaults as bdef  # noqa: E402
 from . import backend_fingerprint as bfp  # noqa: E402
 from . import backend_health as bh  # noqa: E402
+from . import backend_nightlight as bnl  # noqa: E402
 from . import backend_privacy as bpriv  # noqa: E402
 from . import backend_keyboard as kb  # noqa: E402
 from . import backend_security as bs  # noqa: E402
@@ -2244,6 +2245,101 @@ class PrivacyPage(BusyPage):
         dlg.present(self.get_root())
 
 
+# ---------------------------------------------------------------- Night light
+class NightLightPage(BusyPage):
+    """Warm the screen colour between a sunset and a sunrise time (wlsunset).
+
+    Settings are saved to ~/.config/rice/nightlight.conf (atomic). Only the one
+    night-light service is ever started, stopped or restarted. If wlsunset is not
+    installed the page says so and shows the install command, and changes nothing."""
+
+    def __init__(self):
+        super().__init__(title="Night light", icon_name="weather-clear-night-symbolic")
+        self._header = header_card("nightlight", "Night light", "Checking…")
+        self.add(self._header)
+        conf = bnl.read_conf()
+
+        self._missing = Adw.PreferencesGroup(
+            title="wlsunset is not installed",
+            description="Night light uses the small wlsunset program. Install it once, "
+                        "then come back to this page.")
+        cmd = Adw.ActionRow(title=bnl.INSTALL_COMMAND, use_markup=False)
+        cmd.add_css_class("monospace")
+        copy = Gtk.Button(label="Copy", valign=Gtk.Align.CENTER)
+        copy.connect("clicked", lambda _b: (self.get_clipboard().set(bnl.INSTALL_COMMAND),
+                                            toast(self, "Command copied. Run it in a terminal")))
+        cmd.add_suffix(copy)
+        self._missing.add(cmd)
+        self.add(self._missing)
+
+        self._main = Adw.PreferencesGroup(title="Schedule")
+        self._switch = Adw.SwitchRow(title="Night light",
+                                     subtitle="Warm the screen between sunset and sunrise")
+        self._switch_handler = self._switch.connect("notify::active", self._on_toggle)
+        self._main.add(self._switch)
+        self._temp = Adw.SpinRow.new_with_range(bnl.TEMP_MIN, bnl.TEMP_MAX, 100)
+        self._temp.set_title("Night colour temperature")
+        self._temp.set_value(conf["temp"])
+        self._temp.connect("notify::value", self._on_temp_label)
+        self._main.add(self._temp)
+        self._sunset = Adw.EntryRow(title="Warm from (HH:MM)", text=conf["sunset"])
+        self._sunrise = Adw.EntryRow(title="Back to normal at (HH:MM)", text=conf["sunrise"])
+        for row in (self._sunset, self._sunrise):
+            row.set_show_apply_button(True)
+            row.connect("apply", self._on_apply)
+            self._main.add(row)
+        apply_row = Adw.ActionRow(title="Save these settings", use_markup=False,
+                                  subtitle="Lower temperature = warmer. 6500 K is normal daylight.")
+        self._apply_btn = Gtk.Button(label="Save", valign=Gtk.Align.CENTER)
+        self._apply_btn.add_css_class("suggested-action")
+        self._apply_btn.connect("clicked", self._on_apply)
+        apply_row.add_suffix(self._apply_btn)
+        self._main.add(apply_row)
+        self.add(self._main)
+        self._on_temp_label()
+        GLib.idle_add(self._load)
+
+    def _on_temp_label(self, *_a):
+        t = int(self._temp.get_value())
+        self._temp.set_subtitle(f"{t} K, {bnl.describe_temp(t)}")
+
+    def _load(self):
+        self.run_bg(None, None, bnl.status, None, then=self._show)
+        return False
+
+    def _show(self, st):
+        usable = st["installed"] and st["unit"]
+        self._missing.set_visible(not st["installed"])
+        self._main.set_sensitive(bool(usable))
+        self._switch.handler_block(self._switch_handler)
+        self._switch.set_active(st["active"] or st["enabled"])
+        self._switch.handler_unblock(self._switch_handler)
+        if not st["installed"]:
+            set_card_status(self._header, "Not installed yet")
+        elif not st["unit"]:
+            set_card_status(self._header, "The night light service file is not installed")
+        else:
+            set_card_status(self._header, "On" if st["active"] else "Off")
+
+    def _on_toggle(self, row, *_a):
+        on = row.get_active()
+        self.run_bg(None, None, lambda: bnl.set_enabled(on),
+                    lambda okd, out: ("Night light on" if on else "Night light off") if okd
+                    else f"Could not change it: {out}",
+                    then=lambda _r: self._load())
+
+    def _on_apply(self, *_a):
+        temp, ss, sr = (int(self._temp.get_value()), self._sunset.get_text().strip(),
+                        self._sunrise.get_text().strip())
+        ok, msg = bnl.validate(temp, ss, sr)
+        if not ok:
+            toast(self, msg)
+            return
+        self.run_bg(self._apply_btn, "Saving…", lambda: bnl.apply(temp, ss, sr),
+                    lambda okd, out: "Night light settings saved" if okd else out,
+                    then=lambda _r: self._load())
+
+
 # ---------------------------------------------------------------- Appearance
 class AppearancePage(Adw.PreferencesPage):
     """Live dials for the window's glass look.
@@ -2356,6 +2452,7 @@ PAGE_META = (
     (WallpaperPage, Entry("Wallpaper", "wallpaper", 1, "background picture image theme")),
     (AppearancePage, Entry("Appearance", "appearance", 1, "opacity transparency glass tint colour theme dark")),
     (DisplayPage, Entry("Display", "display", 1, "monitor resolution scale refresh rotation")),
+    (NightLightPage, Entry("Night light", "nightlight", 1, "blue light warm evening wlsunset sunset eyes")),
     (AudioPage, Entry("Sound", "sound", 1, "audio volume speakers microphone output input")),
     (KeyboardPage, Entry("Keyboard", "keyboard", 2, "shortcuts keybindings keys caps lock compose layout")),
     (InputPage, Entry("Input", "input", 2, "touchpad mouse tap scroll trackpoint")),

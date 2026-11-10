@@ -1,0 +1,18 @@
+# Night light: warms the screen colour between sunset and sunrise times.
+# NOT enabled by default; the Settings app (Night light page) enables it.
+# The wrapper reads ~/.config/rice/nightlight.conf and exits cleanly if wlsunset
+# is not installed, so a missing package cannot cause a restart loop.
+[Unit]
+Description=Night light (wlsunset)
+PartOf=graphical-session.target
+After=graphical-session.target
+OnFailure=notify-failure@%n.service
+
+[Service]
+Type=simple
+ExecStart=%h/.config/rice/scripts/nightlight-run.sh
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=sway-session.target
