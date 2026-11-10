@@ -31,6 +31,8 @@ from gi.repository import Adw, Gdk, GdkPixbuf, GLib, GObject, Gtk  # noqa: E402
 
 from . import backend as b  # noqa: E402
 from . import profiling  # noqa: E402
+from . import theme  # noqa: E402
+from .sidebar import Entry, Sidebar  # noqa: E402
 
 APP_ID = "dev.rice.Settings"
 
@@ -168,10 +170,18 @@ class WallpaperPage(BusyPage):
                 subtitle=f"Put images in {d} (jpg, png, webp)"))
             return
 
+        # min_children_per_line=3 is what makes this a real grid: each thumbnail's
+        # natural width is its pixel width (380), which alone would fit only one
+        # per row; the minimum forces three columns and the pictures shrink.
         flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE,
-                           max_children_per_line=4, row_spacing=10,
-                           column_spacing=10, margin_top=10, margin_bottom=10,
-                           homogeneous=True)
+                           min_children_per_line=3, max_children_per_line=4,
+                           row_spacing=14, column_spacing=14,
+                           margin_top=10, margin_bottom=10, homogeneous=True)
+        try:
+            self._current = Path(os.path.realpath(
+                b.RICE / "wallpapers" / "current"))
+        except OSError:
+            self._current = None
         self._pending_thumbs = []
         for p in papers:
             flow.append(self._tile(p))
@@ -212,15 +222,18 @@ class WallpaperPage(BusyPage):
         # _load_thumbs() on a worker thread. Decoding the full-size originals
         # here (some are 6000x4000 / 40 MB) froze startup for seconds.
         pic = Gtk.Picture()
-        pic.set_size_request(190, 110)
+        pic.set_size_request(150, 94)
         pic.set_content_fit(Gtk.ContentFit.COVER)
-        pic.add_css_class("card")
+        pic.add_css_class("wall-thumb")
         box.append(pic)
         self._pending_thumbs.append((pic, path))
-        lbl = Gtk.Label(label=path.stem, ellipsize=3, max_width_chars=22)
+        lbl = Gtk.Label(label=path.stem, ellipsize=3, max_width_chars=18)
         lbl.add_css_class("caption")
         box.append(lbl)
         btn.set_child(box)
+        btn.add_css_class("wall-tile")
+        if self._current is not None and path.resolve() == self._current:
+            btn.add_css_class("wall-current")   # accent ring on the active wallpaper
         btn.connect("clicked", self._apply, path)
         return btn
 
@@ -1005,16 +1018,20 @@ class AudioPage(BusyPage):
 # ---------------------------------------------------------------- window
 # Pages in sidebar order. The one place a page is registered — the sidebar
 # list and the ViewStack are both built from this tuple.
+#
+# (page class, sidebar entry). Entry = title, icon/tile name (icons/<name>.svg and
+# the .tile-<name> colour), group number (a gap separates groups, like macOS),
+# and extra search keywords.
 PAGE_META = (
-    (WallpaperPage, "Wallpaper", "image-x-generic-symbolic"),
-    (NetworkPage, "Network", "network-wireless-symbolic"),
-    (BluetoothPage, "Bluetooth", "network-bluetooth-symbolic"),
-    (AudioPage, "Audio", "audio-speakers-symbolic"),
-    (DisplayPage, "Display", "video-display-symbolic"),
-    (InputPage, "Input", "input-touchpad-symbolic"),
-    (KeyboardPage, "Keyboard", "input-keyboard-symbolic"),
-    (PowerPage, "Power", "battery-symbolic"),
-    (SystemPage, "System", "computer-symbolic"),
+    (NetworkPage, Entry("Network", "wifi", 0, "wi-fi wifi wireless ssid internet")),
+    (BluetoothPage, Entry("Bluetooth", "bluetooth", 0, "pair devices headphones")),
+    (WallpaperPage, Entry("Wallpaper", "wallpaper", 1, "background picture image theme")),
+    (DisplayPage, Entry("Display", "display", 1, "monitor resolution scale refresh rotation")),
+    (AudioPage, Entry("Sound", "sound", 1, "audio volume speakers microphone output input")),
+    (KeyboardPage, Entry("Keyboard", "keyboard", 2, "shortcuts keybindings keys")),
+    (InputPage, Entry("Input", "input", 2, "touchpad mouse tap scroll trackpoint")),
+    (PowerPage, Entry("Power", "power", 2, "battery profile lid suspend")),
+    (SystemPage, Entry("System", "system", 3, "about info hardware kernel memory")),
 )
 PAGES = tuple(m[0] for m in PAGE_META)
 
@@ -1027,20 +1044,9 @@ class Window(Adw.ApplicationWindow):
 
         view = Adw.ViewStack()
         view.set_vexpand(True)
-        sidebar = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
-        sidebar.add_css_class("navigation-sidebar")
 
-        # Pages are built on first visit, not at startup: building all nine
-        # up front ran every backend query (nmcli, bluetoothctl, wpctl,
-        # fwupdmgr, full-size image decoding) before the window could appear.
-        for cls, ptitle, picon in PAGE_META:
-            row = Adw.ActionRow(title=ptitle)
-            row.add_prefix(Gtk.Image.new_from_icon_name(picon))
-            row.cls, row.ptitle, row.page = cls, ptitle, None
-            sidebar.append(row)
-
-        split = Adw.OverlaySplitView(min_sidebar_width=200,
-                                     max_sidebar_width=240)
+        split = Adw.OverlaySplitView(min_sidebar_width=230,
+                                     max_sidebar_width=270)
 
         title = Adw.WindowTitle(title="Settings")
         toggle = Gtk.ToggleButton(icon_name="sidebar-show-symbolic", active=True,
@@ -1056,28 +1062,34 @@ class Window(Adw.ApplicationWindow):
         content_view.set_content(view)
         split.set_content(content_view)
 
-        sidebar_header = Adw.HeaderBar(show_end_title_buttons=False,
-                                       title_widget=Adw.WindowTitle(title="Settings"))
-        scroller = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER,
-                                      child=sidebar)
-        sidebar_view = Adw.ToolbarView()
-        sidebar_view.add_top_bar(sidebar_header)
-        sidebar_view.set_content(scroller)
-        split.set_sidebar(sidebar_view)
+        # Pages are built on first visit, not at startup: building all nine
+        # up front ran every backend query (nmcli, bluetoothctl, wpctl,
+        # fwupdmgr, full-size image decoding) before the window could appear.
+        pages: list = [None] * len(PAGE_META)
 
-        def on_select(_lb, row):
-            if row is None:
-                return
-            if row.page is None:
-                row.page = row.cls()
-                view.add_titled(row.page, row.ptitle, row.ptitle)
-            view.set_visible_child(row.page)
-            title.set_title(row.ptitle)
+        def on_select(index: int) -> None:
+            cls, entry = PAGE_META[index]
+            if pages[index] is None:
+                pages[index] = cls()
+                view.add_titled(pages[index], entry.title, entry.title)
+            view.set_visible_child(pages[index])
+            title.set_title(entry.title)
             if split.get_collapsed():
                 split.set_show_sidebar(False)
 
-        sidebar.connect("row-selected", on_select)
-        sidebar.select_row(sidebar.get_row_at_index(0))
+        sidebar = Sidebar([entry for _cls, entry in PAGE_META], on_select)
+        sidebar_header = Adw.HeaderBar(show_end_title_buttons=False,
+                                       title_widget=Gtk.Label(label=""))
+        sidebar_view = Adw.ToolbarView()
+        sidebar_view.add_top_bar(sidebar_header)
+        sidebar_view.set_content(sidebar)
+        split.set_sidebar(sidebar_view)
+        # RICE_SETTINGS_PAGE=<sidebar title> opens that page first (deep link,
+        # e.g. from a Wi-Fi popup; also how screenshots of every page are taken).
+        wanted = os.environ.get("RICE_SETTINGS_PAGE", "").strip().lower()
+        start = next((i for i, (_c, e) in enumerate(PAGE_META)
+                      if e.title.lower() == wanted), 0)
+        sidebar.select(start)
 
         bp = Adw.Breakpoint.new(
             Adw.BreakpointCondition.parse("max-width: 720px"))
@@ -1089,9 +1101,29 @@ class Window(Adw.ApplicationWindow):
         profiling.watch_window(self)  # no-op unless RICE_SETTINGS_PROFILE=1
 
 
+def install_style() -> None:
+    """Load the translucent macOS-dark stylesheet and force the dark scheme.
+
+    FORCE_DARK also silences libadwaita's complaint about the old
+    gtk-application-prefer-dark-theme setting. Sway does not provide the
+    colour-scheme portal setting, so we choose it ourselves.
+    """
+    provider = Gtk.CssProvider()
+    provider.connect("parsing-error",
+                     lambda _p, sec, err: print(f"style.css: {sec.to_string()}: {err}"))
+    provider.load_from_string(theme.build_css(theme.load_palette()))
+    Gtk.StyleContext.add_provider_for_display(
+        Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
+
+
 class App(Adw.Application):
     def __init__(self):
         super().__init__(application_id=APP_ID)
+
+    def do_startup(self):
+        Adw.Application.do_startup(self)
+        install_style()
 
     def do_activate(self):
         (self.props.active_window or Window(self)).present()

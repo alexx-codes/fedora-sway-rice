@@ -74,3 +74,19 @@ scrolling smoothness before keeping it.
 Remaining fixed cost (see breakdown above): about 190 ms of imports and about
 130 ms in `Application.register()`. Going lower needs the resident-process
 option, which you chose to postpone until after these numbers.
+
+## After the macOS-dark restyle (2026-11-09)
+
+New sidebar (search, profile card, grouped rows with coloured glyph tiles),
+translucent stylesheet, three-column wallpaper grid. First page is now Network.
+
+| step | first_frame median | range | RSS |
+|---|---|---|---|
+| before restyle (cairo) | 506 ms | 473-530 | 95 MiB |
+| restyle, glyphs rasterised from SVG at startup | 562 ms | 535-593 | 89 MiB |
+| restyle, glyphs cached as PNG (shipped) | **534 ms** | 512-552 | 88 MiB |
+
+cProfile showed the extra 73 ms was SVG rasterisation of 9 glyphs on the UI thread
+(about 8 ms each). A PNG cache in ~/.cache/rice-settings/glyphs brings that to about
+1 ms each, so the restyle costs roughly 30 ms in total. `Window()` itself is now
+about 30 ms of Python again. Target ("about 0.5 s") holds.
