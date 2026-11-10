@@ -10,10 +10,19 @@ display. This module is presentation only.
 """
 from __future__ import annotations
 
+import os
 import threading
 from pathlib import Path
 
-import gi
+# Software (cairo) rendering: measured about 80 ms faster to first frame than
+# the default GPU renderer on this machine (median 520 vs 602 ms, interleaved
+# A/B, 6 runs each; see PROFILE.md). A settings window is plain widgets, so the
+# GPU pipeline setup cost buys nothing. setdefault() lets you override it:
+#   GSK_RENDERER=ngl rice-settings
+# Must be set before GTK initialises, i.e. before the gi imports below.
+os.environ.setdefault("GSK_RENDERER", "cairo")
+
+import gi  # noqa: E402
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")

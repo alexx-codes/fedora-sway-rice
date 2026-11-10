@@ -48,3 +48,29 @@ This supports "Python first, re-measure after the foundation work".
 Wi-Fi scan/connect latency and Bluetooth connect latency (they change system
 state; they will be measured against the libnm/BlueZ rewrites in roadmap steps 3
 and 4, with your go-ahead before connecting to anything).
+
+## Experiment: renderer and portal flags (2026-11-09)
+
+Interleaved round-robin (so machine drift hits every variant equally), 6 rounds,
+first_frame in ms:
+
+| variant | median | min | max | verdict |
+|---|---|---|---|---|
+| baseline (default renderer) | 602 | 578 | 847 | |
+| `GSK_RENDERER=cairo` | **520** | 478 | 548 | **faster by about 80 ms, outside the noise** |
+| `GSK_RENDERER=ngl` | 698 | 592 | 1345 | slower and erratic |
+| `GTK_USE_PORTAL=0` | 586 | 558 | 667 | no effect |
+| `GDK_DEBUG=no-portals` | 596 | 532 | 767 | no effect |
+
+Applied `GSK_RENDERER=cairo` inside `rice_settings/app.py` (via `setdefault`, so
+`GSK_RENDERER=ngl rice-settings` still overrides it). Measured with the setting
+built in (8 runs): window_built 374, mapped 438, **first_frame 506 ms** (473-530),
+**RSS 95 MiB** (was 123 MiB: software rendering skips GPU context setup).
+
+Tradeoff: cairo renders on the CPU. Fine for this window (forms, lists, a
+thumbnail grid); if the translucent restyle later adds heavy effects, re-measure
+scrolling smoothness before keeping it.
+
+Remaining fixed cost (see breakdown above): about 190 ms of imports and about
+130 ms in `Application.register()`. Going lower needs the resident-process
+option, which you chose to postpone until after these numbers.
