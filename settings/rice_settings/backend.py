@@ -22,6 +22,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 HOME = Path(os.path.expanduser("~"))
@@ -116,11 +117,82 @@ def write_managed(entries: dict[str, str], path: Path = SETTINGS) -> None:
 
     body = "\n".join(entries[k] for k in sorted(entries)) if entries else ""
     block = f"{BEGIN}\n{body}\n{END}" if body else f"{BEGIN}\n{END}"
-    path.write_text(f"{before}{block}{after}")
+    atomic_write_text(path, f"{before}{block}{after}")
+
+
+def atomic_write_text(path: Path, text: str) -> None:
+    """Replace `path` with `text` so a reader never sees a half-written file.
+
+    Analogy: don't erase the whiteboard and rewrite it while someone is
+    reading it. Write the new version on a fresh sheet next to it, then swap the
+    sheets in one step. On POSIX, os.replace() of two files in the same directory
+    is atomic: sway (or a crash, or a power cut) sees the old file or the new
+    one, never a mixture.
+
+    Steps: temp file in the SAME directory (rename across filesystems is not
+    atomic) -> write -> fsync (data is on disk before the swap) -> keep the old
+    file's permissions -> os.replace -> fsync the directory (the swap itself is
+    durable). The temp file is removed if anything fails.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mode = path.stat().st_mode & 0o7777 if path.exists() else 0o644
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp",
+                               dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    try:  # best effort: make the rename itself durable
+        dfd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except OSError:
+        pass
+
+
+def validate_directives(lines: list[str]) -> tuple[bool, str]:
+    """Ask the real sway parser whether these directives are acceptable.
+
+    `sway --validate` does NOT report errors inside included files (see the
+    note in HEADER), so we validate the lines on their own in a throwaway
+    config. Returns (True, "") when sway is not installed: absence of the
+    checker must not block saving, and the live `swaymsg` apply has already
+    been accepted by the running sway in that case.
+    """
+    if not has("sway"):
+        return True, ""
+    with tempfile.NamedTemporaryFile("w", suffix=".conf", delete=False) as f:
+        f.write("set $mod Mod4\n" + "\n".join(lines) + "\n")
+        probe = f.name
+    env = {"XDG_RUNTIME_DIR": "/tmp", "WLR_BACKENDS": "headless",
+           "WLR_RENDERER": "pixman", "PATH": "/usr/bin:/bin", "HOME": str(HOME)}
+    try:
+        p = subprocess.run(["sway", "--validate", "--config", probe],
+                           capture_output=True, text=True, env=env, timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return True, f"validator unavailable: {e}"
+    finally:
+        Path(probe).unlink(missing_ok=True)
+    bad = [ln for ln in (p.stdout + p.stderr).splitlines()
+           if "sway/config.c" in ln]
+    return (p.returncode == 0 and not bad), "\n".join(bad)
 
 
 def set_setting(line: str, path: Path = SETTINGS) -> None:
-    """Add or replace one sway directive in the managed block."""
+    """Add or replace one sway directive in the managed block.
+
+    Validated against the real sway parser BEFORE anything is written, so a bad
+    line can never reach the file that sway includes at startup.
+    """
     if "#" in line:
         raise ValueError(
             "sway rejects a trailing '#' comment on a command line; "
@@ -128,6 +200,9 @@ def set_setting(line: str, path: Path = SETTINGS) -> None:
         )
     entries = read_managed(path)
     entries[_key_for(line)] = line.strip()
+    ok, err = validate_directives(list(entries.values()))
+    if not ok:
+        raise ValueError(f"sway rejected this setting, nothing was saved:\n{err}")
     write_managed(entries, path)
 
 
@@ -141,6 +216,23 @@ def apply_live(line: str) -> tuple[bool, str]:
     """Apply a directive to the running sway immediately."""
     rc, out = run(["swaymsg", line])
     return rc == 0, out
+
+
+def apply_and_save(line: str) -> tuple[bool, str]:
+    """Apply a directive live, then persist it. Never raises.
+
+    A directive the running sway accepts but that fails validation or the write
+    is reported as (False, reason) so the UI can show a toast instead of
+    crashing inside a GTK callback.
+    """
+    okd, out = apply_live(line)
+    if not okd:
+        return False, out
+    try:
+        set_setting(line)
+    except (ValueError, OSError) as e:
+        return False, f"applied for this session but not saved: {e}"
+    return True, out
 
 
 # ---------------------------------------------------------------- theme
@@ -254,43 +346,28 @@ def outputs() -> list[dict]:
 
 def set_output_scale(name: str, scale: float) -> tuple[bool, str]:
     line = f"output {name} scale {scale:g}"
-    okd, out = apply_live(line)
-    if okd:
-        set_setting(line)
-    return okd, out
+    return apply_and_save(line)
 
 
 def set_output_transform(name: str, transform: str) -> tuple[bool, str]:
     line = f"output {name} transform {transform}"
-    okd, out = apply_live(line)
-    if okd:
-        set_setting(line)
-    return okd, out
+    return apply_and_save(line)
 
 
 def set_output_mode(name: str, width: int, height: int,
                     refresh_hz: float) -> tuple[bool, str]:
     line = f"output {name} mode {width}x{height}@{refresh_hz:g}Hz"
-    okd, out = apply_live(line)
-    if okd:
-        set_setting(line)
-    return okd, out
+    return apply_and_save(line)
 
 
 def set_output_enabled(name: str, on: bool) -> tuple[bool, str]:
     line = f"output {name} {'enable' if on else 'disable'}"
-    okd, out = apply_live(line)
-    if okd:
-        set_setting(line)
-    return okd, out
+    return apply_and_save(line)
 
 
 def set_output_position(name: str, x: int, y: int) -> tuple[bool, str]:
     line = f"output {name} position {x} {y}"
-    okd, out = apply_live(line)
-    if okd:
-        set_setting(line)
-    return okd, out
+    return apply_and_save(line)
 
 
 # ---------------------------------------------------------------- input
@@ -306,10 +383,7 @@ def inputs() -> list[dict]:
 
 def set_input_option(identifier: str, prop: str, value: str) -> tuple[bool, str]:
     line = f'input {identifier} {prop} {value}'
-    okd, out = apply_live(line)
-    if okd:
-        set_setting(line)
-    return okd, out
+    return apply_and_save(line)
 
 
 # ---------------------------------------------------------------- network

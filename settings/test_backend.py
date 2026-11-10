@@ -122,6 +122,66 @@ class TestSettingsWriter(unittest.TestCase):
         self.assertEqual(first, self.path.read_text(), "writer must be idempotent")
 
 
+class TestAtomicWriteAndValidation(unittest.TestCase):
+    """The settings file is included by sway at startup, so it must never be
+    half-written and must never contain a line sway rejects."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = Path(self.dir.name) / "settings.conf"
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def test_atomic_write_replaces_content_and_leaves_no_temp_files(self):
+        b.atomic_write_text(self.path, "one\n")
+        b.atomic_write_text(self.path, "two\n")
+        self.assertEqual(self.path.read_text(), "two\n")
+        self.assertEqual([p.name for p in Path(self.dir.name).iterdir()],
+                         ["settings.conf"])
+
+    def test_atomic_write_keeps_existing_permissions(self):
+        self.path.write_text("x\n")
+        self.path.chmod(0o600)
+        b.atomic_write_text(self.path, "y\n")
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+
+    def test_failed_swap_keeps_old_file_and_removes_temp(self):
+        from unittest import mock
+        self.path.write_text("original\n")
+        with mock.patch.object(b.os, "replace", side_effect=OSError("boom")):
+            with self.assertRaises(OSError):
+                b.atomic_write_text(self.path, "new\n")
+        self.assertEqual(self.path.read_text(), "original\n")
+        self.assertEqual([p.name for p in Path(self.dir.name).iterdir()],
+                         ["settings.conf"])
+
+    def test_bad_directive_is_rejected_and_file_untouched(self):
+        if not b.has("sway"):
+            self.skipTest("sway not available")
+        b.set_setting("output eDP-1 scale 1", self.path)
+        before = self.path.read_text()
+        with self.assertRaises(ValueError):
+            b.set_setting("output eDP-1 scale notanumber", self.path)
+        self.assertEqual(self.path.read_text(), before)
+
+    def test_hand_written_lines_outside_block_survive_a_write(self):
+        self.path.write_text("# my own note\nfocus_follows_mouse yes\n")
+        b.set_setting("output eDP-1 scale 1", self.path)
+        text = self.path.read_text()
+        self.assertIn("# my own note", text)
+        self.assertIn("focus_follows_mouse yes", text)
+        self.assertIn("output eDP-1 scale 1", text)
+
+    def test_apply_and_save_reports_failure_instead_of_raising(self):
+        from unittest import mock
+        with mock.patch.object(b, "apply_live", return_value=(True, "")), \
+             mock.patch.object(b, "set_setting", side_effect=ValueError("nope")):
+            okd, msg = b.apply_and_save("output eDP-1 scale 1")
+        self.assertFalse(okd)
+        self.assertIn("not saved", msg)
+
+
 class TestParsingHelpers(unittest.TestCase):
     def test_key_for_groups_by_property(self):
         self.assertEqual(b._key_for("output eDP-1 scale 2"), "output eDP-1 scale")
