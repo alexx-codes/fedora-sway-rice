@@ -122,3 +122,50 @@ def tlp_active() -> bool:
         return r.stdout.strip() == "active"
     except (OSError, subprocess.TimeoutExpired):
         return False
+
+
+# ------------------------------------------------------- charge limit (root helper)
+HELPER = "/usr/local/libexec/rice-settings-helper"
+POLICY = "/usr/share/polkit-1/actions/dev.rice.settings.helper.policy"
+# (label, start, stop); the first is what we recommend for a laptop that is mostly plugged in
+LIMIT_PRESETS = (("80% (recommended at a desk)", 75, 80), ("90%", 85, 90), ("70%", 65, 70),
+                 ("60%", 55, 60), ("No limit (charge to 100%)", 96, 100))
+INSTALL_HELPER_COMMAND = "sudo bash ~/fedora-sway-rice/settings/helper/install-helper.sh"
+
+
+def helper_installed(helper: str = HELPER, policy: str = POLICY) -> bool:
+    """True when BOTH the helper and its polkit policy are installed. File checks only:
+    this never runs the helper and never triggers a password prompt."""
+    return Path(helper).is_file() and Path(policy).is_file()
+
+
+def preset_index(start: int | None, end: int | None) -> int | None:
+    """Which preset matches the current thresholds, or None for a custom setting."""
+    for i, (_label, s, e) in enumerate(LIMIT_PRESETS):
+        if e == end and (start is None or s == start or e >= 100):
+            return i
+    return None
+
+
+def set_charge_limit(start: int, end: int, helper: str = HELPER, run=subprocess.run,
+                     policy: str = POLICY) -> tuple[bool, str]:
+    """Ask the root helper (through pkexec) to set the limit. A password prompt appears,
+    so call this ONLY from an explicit button press and on a worker thread. Integers are
+    re-checked here as well as in the helper."""
+    for v in (start, end):
+        if not isinstance(v, int) or isinstance(v, bool):
+            return False, "Limits must be whole numbers"
+    if not (0 <= start <= 99 and 50 <= end <= 100 and start < end):
+        return False, "Start must be below stop, and stop between 50 and 100"
+    if not helper_installed(helper, policy):
+        return False, f"The helper is not installed. Run: {INSTALL_HELPER_COMMAND}"
+    try:
+        p = run(["pkexec", helper, "set-charge-limit", str(start), str(end)],
+                capture_output=True, text=True, timeout=180)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, str(exc)
+    if p.returncode == 0:
+        return True, ""
+    if p.returncode in (126, 127):       # pkexec: dialog dismissed / not authorised
+        return False, "Cancelled: no password was given"
+    return False, (p.stderr or p.stdout).strip() or f"helper exited with {p.returncode}"

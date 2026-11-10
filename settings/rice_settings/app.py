@@ -657,6 +657,32 @@ class PowerPage(Adw.PreferencesPage):
             self._rows[key] = row
         self.add(group)
 
+        # --- charge limit: changing it needs the root helper (asks for your password) ---
+        self._limit_group = Adw.PreferencesGroup(
+            title="Charge limit",
+            description="Stopping the charge below 100% slows battery wear, which suits a "
+                        "laptop that is mostly plugged in. Applying asks for your password.")
+        self._limit_combo = Adw.ComboRow(title="Stop charging at")
+        self._limit_combo.set_model(Gtk.StringList.new([x[0] for x in bbat.LIMIT_PRESETS]))
+        self._limit_group.add(self._limit_combo)
+        apply_row = Adw.ActionRow(title="Apply", use_markup=False,
+                                  subtitle="Takes effect now and after every restart")
+        self._limit_btn = Gtk.Button(label="Apply\u2026", valign=Gtk.Align.CENTER)
+        self._limit_btn.add_css_class("suggested-action")
+        self._limit_btn.connect("clicked", self._on_apply_limit)
+        apply_row.add_suffix(self._limit_btn)
+        self._limit_group.add(apply_row)
+        self._helper_row = Adw.ActionRow(
+            title="One-time setup needed", use_markup=False,
+            subtitle="Run this in a terminal to install the small helper that can change the limit")
+        cmd = Gtk.Button(label="Copy command", valign=Gtk.Align.CENTER)
+        cmd.connect("clicked", lambda _b: (self.get_clipboard().set(bbat.INSTALL_HELPER_COMMAND),
+                                           toast(self, "Command copied. Run it in a terminal")))
+        self._helper_row.add_suffix(cmd)
+        self._limit_group.add(self._helper_row)
+        self._limit_synced = False
+        self.add(self._limit_group)
+
         profiles, current = b.power_profiles()
         g = Adw.PreferencesGroup(title="Power management")
         self.add(g)
@@ -730,10 +756,42 @@ class PowerPage(Adw.PreferencesPage):
         rows["draw"].set_subtitle(f"{bat['power_w']:.1f} W" if bat["power_w"] else "—")
         limit = bbat.describe_charge_limit(bat["start_threshold"], bat["end_threshold"])
         if bat["thresholds_supported"] and (bat["end_threshold"] or 100) >= 100:
-            limit += ("\nStopping at about 80% slows battery wear. Changing it needs the "
-                      "privileged helper, which is the next feature.")
+            limit += "\nStopping at about 80% slows battery wear; change it in the group below."
         rows["limit"].set_subtitle(limit)
+        self._sync_limit_controls(bat)
         return True       # keep the timer running
+
+    def _sync_limit_controls(self, bat) -> None:
+        """Show the helper-install hint or the Apply controls; preselect the current preset
+        once (so the 5 s refresh never overwrites what you are choosing)."""
+        have = bbat.helper_installed()
+        supported = bool(bat and bat["thresholds_supported"])
+        self._limit_group.set_visible(supported)
+        self._helper_row.set_visible(not have)
+        self._limit_btn.set_sensitive(have and not getattr(self, "_limit_busy", False))
+        if supported and not self._limit_synced:
+            idx = bbat.preset_index(bat["start_threshold"], bat["end_threshold"])
+            if idx is not None:
+                self._limit_combo.set_selected(idx)
+            self._limit_synced = True
+
+    def _on_apply_limit(self, btn):
+        _label, start, end = bbat.LIMIT_PRESETS[self._limit_combo.get_selected()]
+        self._limit_busy = True
+        btn.set_sensitive(False)
+
+        def work():
+            res = bbat.set_charge_limit(start, end)
+            GLib.idle_add(done, *res)
+
+        def done(okd, out):
+            self._limit_busy = False
+            btn.set_sensitive(True)
+            toast(self, f"Charge limit set to {end}%" if okd else f"Could not change it: {out}")
+            return False
+
+        import threading
+        threading.Thread(target=work, daemon=True).start()
 
     def _on_profile(self, row, _p, profiles):
         okd, out = b.set_power_profile(profiles[row.get_selected()])
