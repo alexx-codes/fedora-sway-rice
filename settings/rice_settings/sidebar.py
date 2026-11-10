@@ -20,7 +20,9 @@ from gi.repository import Gdk, GdkPixbuf, GLib, Gtk  # noqa: E402
 ICON_DIR = Path(__file__).resolve().parent / "icons"
 _GLYPH_PX = 18          # logical size of the white glyph inside the tile
 _TILE_PX = 28           # logical size of the coloured rounded square
-_texture_cache: dict[str, Gdk.Texture | None] = {}
+_BIG_GLYPH_PX = 28      # same, for the large tile in page header cards
+_BIG_TILE_PX = 46
+_texture_cache: dict[tuple[str, int], Gdk.Texture | None] = {}
 
 
 @dataclass(frozen=True)
@@ -31,25 +33,26 @@ class Entry:
     keywords: str = ""   # extra words the search matches (e.g. "ssid password")
 
 
-def _glyph(name: str) -> Gdk.Texture | None:
+def _glyph(name: str, size: int = _GLYPH_PX) -> Gdk.Texture | None:
     """Load icons/<name>.svg at 2x so it stays sharp on HiDPI; cached."""
-    if name not in _texture_cache:
+    key = (name, size)
+    if key not in _texture_cache:
         path = ICON_DIR / f"{name}.svg"
         try:
-            _texture_cache[name] = Gdk.Texture.new_for_pixbuf(_glyph_pixbuf(path))
+            _texture_cache[key] = Gdk.Texture.new_for_pixbuf(_glyph_pixbuf(path, size))
         except (GLib.Error, OSError):
-            _texture_cache[name] = None  # missing icon: tile shows without a glyph
-    return _texture_cache[name]
+            _texture_cache[key] = None  # missing icon: tile shows without a glyph
+    return _texture_cache[key]
 
 
-def _glyph_pixbuf(svg: Path) -> GdkPixbuf.Pixbuf:
+def _glyph_pixbuf(svg: Path, size: int = _GLYPH_PX) -> GdkPixbuf.Pixbuf:
     """Rasterised glyph, from a PNG cache when possible.
 
     Rasterising an SVG costs about 8 ms each on the UI thread (measured: 73 ms
     for nine at startup); loading the cached 36x36 PNG costs about 1 ms. The cache
     key includes the SVG's size and mtime, so editing an icon refreshes it.
     """
-    px = _GLYPH_PX * 2
+    px = size * 2
     st = svg.stat()
     cache = Path(GLib.get_user_cache_dir()) / "rice-settings" / "glyphs"
     png = cache / f"{svg.stem}-{px}-{st.st_size}-{int(st.st_mtime)}.png"
@@ -67,17 +70,22 @@ def _glyph_pixbuf(svg: Path) -> GdkPixbuf.Pixbuf:
     return pb
 
 
-def make_tile(name: str) -> Gtk.Widget:
-    """A coloured rounded square holding the white glyph for `name`."""
+def make_tile(name: str, big: bool = False) -> Gtk.Widget:
+    """A coloured rounded square holding the white glyph for `name`.
+    big=True is the larger version used in page header cards."""
+    tile_px = _BIG_TILE_PX if big else _TILE_PX
+    glyph_px = _BIG_GLYPH_PX if big else _GLYPH_PX
     box = Gtk.Box(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER,
                   hexpand=False, vexpand=False)
-    box.set_size_request(_TILE_PX, _TILE_PX)   # fixed square: never stretches in a row
+    box.set_size_request(tile_px, tile_px)   # fixed square: never stretches in a row
     box.add_css_class("tile")
+    if big:
+        box.add_css_class("tile-big")
     box.add_css_class(f"tile-{name}")
-    tex = _glyph(name)
+    tex = _glyph(name, glyph_px)
     if tex is not None:
         pic = Gtk.Picture.new_for_paintable(tex)
-        pic.set_size_request(_GLYPH_PX, _GLYPH_PX)
+        pic.set_size_request(glyph_px, glyph_px)
         pic.set_can_shrink(True)
         pic.set_content_fit(Gtk.ContentFit.SCALE_DOWN)
         pic.set_halign(Gtk.Align.CENTER)

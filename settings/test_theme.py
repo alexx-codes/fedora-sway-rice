@@ -65,6 +65,23 @@ class TestColourMaths(unittest.TestCase):
         self.assertEqual(theme.readable_on("#101010", "#eeeeee", "#111111"), "#eeeeee")
 
 
+class TestGlyphContrast(unittest.TestCase):
+    def test_dark_enough_colours_are_untouched(self):
+        for c in ("#c96a60", "#7f9db3", "#4e5147"):
+            self.assertEqual(theme.ensure_contrast_with_white(c), c)
+
+    def test_very_light_colours_are_darkened_until_the_glyph_is_visible(self):
+        for c in ("#a0d0ca", "#b4d088", "#ffffff"):
+            out = theme.ensure_contrast_with_white(c)
+            self.assertGreaterEqual(theme.contrast(out, "#ffffff"), 2.0)
+            self.assertLess(theme.luminance(out), theme.luminance(c))
+
+    def test_every_default_tile_has_a_visible_glyph(self):
+        for name, key in theme.TILE_COLORS.items():
+            col = theme.ensure_contrast_with_white(theme.DEFAULT_PALETTE[key])
+            self.assertGreaterEqual(theme.contrast(col, "#ffffff"), 2.0, name)
+
+
 class TestStylesheet(unittest.TestCase):
     def setUp(self):
         self.css = theme.build_css(theme.DEFAULT_PALETTE)

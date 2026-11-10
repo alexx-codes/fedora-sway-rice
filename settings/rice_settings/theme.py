@@ -33,6 +33,8 @@ DEFAULT_PALETTE = {
 }
 
 # Which palette colour fills each sidebar tile (the macOS coloured rounded squares).
+SWATCHES = ("accent", "accent2", "cyan", "teal", "green", "yellow", "orange", "red", "pink")
+
 TILE_COLORS = {
     "wifi": "cyan", "bluetooth": "teal", "wallpaper": "pink", "display": "yellow",
     "sound": "red", "keyboard": "muted", "input": "orange", "power": "green",
@@ -83,6 +85,21 @@ def contrast(a: str, b: str) -> float:
     la, lb = luminance(a), luminance(b)
     hi, lo = max(la, lb), min(la, lb)
     return (hi + 0.05) / (lo + 0.05)
+
+
+def ensure_contrast_with_white(colour: str, minimum: float = 2.0) -> str:
+    """Darken `colour` just enough that a white glyph stays visible on it.
+
+    The glyphs are white. A very light palette colour (a pale mint, say) would make
+    them nearly invisible, so we mix it toward black in 4 percent steps until the
+    contrast with white reaches `minimum`. Colours that already pass are returned
+    unchanged, so the tile colours you like are not touched."""
+    out = colour
+    for step in range(1, 26):
+        if contrast(out, "#ffffff") >= minimum:
+            return out
+        out = mix(colour, "#000000", step * 0.04)
+    return out
 
 
 def readable_on(background: str, light: str, dark: str) -> str:
@@ -214,6 +231,19 @@ list.rice-sidebar > row:selected label { color: $on_accent; }
 }
 $tile_rules
 
+/* ---- page header card (big tile + title + description) ---- */
+.tile-big { border-radius: 11px; }
+.rice-card-title { font-weight: 700; font-size: 1.15em; }
+.rice-card-sub { opacity: 0.68; }
+
+/* ---- palette swatches on the Appearance page ---- */
+.swatch { min-width: 22px; min-height: 22px; border-radius: 11px;
+          box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18); }
+$swatch_rules
+
+/* ---- wallpaper: large current preview + grid ---- */
+.wall-hero { border-radius: 12px; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.10); }
+
 /* ---- wallpaper grid: rounded thumbnails, accent ring on the active one ---- */
 .wall-tile { padding: 4px; border-radius: 12px; }
 .wall-tile:hover { background-color: rgba(255, 255, 255, 0.07); }
@@ -231,10 +261,13 @@ def build_css(palette: dict[str, str] | None = None,
     content = mix(NEUTRAL_CONTENT, p["bg-alt"], a["tint"])
     sidebar = mix(NEUTRAL_SIDEBAR, p["bg-alt"], a["tint"])
     tile_rules = "\n".join(
-        f".tile-{name} {{ background-color: {p[key]}; }}"
+        f".tile-{name} {{ background-color: {ensure_contrast_with_white(p[key])}; }}"
         for name, key in TILE_COLORS.items()
     )
+    swatch_rules = "\n".join(
+        f".swatch-{key} {{ background-color: {p[key]}; }}" for key in SWATCHES)
     return STYLE.substitute(
+        swatch_rules=swatch_rules,
         window_bg=rgba(content, a["opacity"]),
         sidebar_bg=rgba(sidebar, a["sidebar_opacity"]),
         bg_alt=content,
@@ -243,3 +276,14 @@ def build_css(palette: dict[str, str] | None = None,
         on_accent=readable_on(p["accent"], p["fg"], p["bg"]),
         tile_rules=tile_rules,
     )
+
+
+def save_appearance(values: dict, path: Path = APPEARANCE_JSON) -> dict:
+    """Clamp and write the dials atomically (a half-written file can never be read).
+    Returns what was actually saved."""
+    import json
+
+    from .backend import atomic_write_text
+    clean = clamp_appearance(values)
+    atomic_write_text(Path(path), json.dumps(clean, indent=2) + "\n")
+    return clean

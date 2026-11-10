@@ -35,6 +35,7 @@ from . import backend as b  # noqa: E402
 from . import profiling  # noqa: E402
 from . import theme  # noqa: E402
 from .sidebar import Entry, Sidebar  # noqa: E402
+from .widgets import header_card  # noqa: E402
 
 APP_ID = "dev.rice.Settings"
 
@@ -145,6 +146,41 @@ class BusyPage(GroupHost, Adw.PreferencesPage):
 class WallpaperPage(BusyPage):
     def __init__(self):
         super().__init__(title="Wallpaper", icon_name="image-x-generic-symbolic")
+        self.add(header_card("wallpaper", "Wallpaper",
+                             "Pick a picture. The desktop colours follow it."))
+
+        # Current wallpaper preview (macOS shows the active picture large at the top).
+        self._pending_thumbs = []
+        try:
+            self._current = Path(os.path.realpath(b.RICE / "wallpapers" / "current"))
+        except OSError:
+            self._current = None
+        cur = self._current
+        if cur is not None and cur.is_file():
+            hero = Gtk.Picture()
+            hero.set_size_request(-1, 180)
+            hero.set_content_fit(Gtk.ContentFit.COVER)
+            hero.add_css_class("wall-hero")
+            self._pending_thumbs.append((hero, cur))   # filled by the thumbnail worker
+            info = "Current wallpaper"
+            try:
+                _fmt, w, h = GdkPixbuf.Pixbuf.get_file_info(str(cur))[:3]
+                info = f"{w} \u00d7 {h}"
+            except (GLib.Error, TypeError, ValueError):
+                pass
+            caption = Gtk.Box(spacing=8, margin_top=8, margin_start=4, margin_end=4)
+            name = Gtk.Label(label=cur.stem, xalign=0, hexpand=True, ellipsize=3)
+            name.add_css_class("heading")
+            dims = Gtk.Label(label=info, xalign=1)
+            dims.add_css_class("dim-label")
+            caption.append(name)
+            caption.append(dims)
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            card.append(hero)
+            card.append(caption)
+            hero_group = Adw.PreferencesGroup(title="Current wallpaper")
+            hero_group.add(card)
+            self.add(hero_group)
 
         # Added before the wallpaper grid on purpose: the "no wallpapers found"
         # branch below returns early, and a group added after it would never
@@ -170,6 +206,8 @@ class WallpaperPage(BusyPage):
             g.add(Adw.ActionRow(
                 title="No wallpapers found",
                 subtitle=f"Put images in {d} (jpg, png, webp)"))
+            threading.Thread(target=self._load_thumbs,
+                             args=(self._pending_thumbs,), daemon=True).start()
             return
 
         # min_children_per_line=3 is what makes this a real grid: each thumbnail's
@@ -179,12 +217,6 @@ class WallpaperPage(BusyPage):
                            min_children_per_line=3, max_children_per_line=4,
                            row_spacing=14, column_spacing=14,
                            margin_top=10, margin_bottom=10, homogeneous=True)
-        try:
-            self._current = Path(os.path.realpath(
-                b.RICE / "wallpapers" / "current"))
-        except OSError:
-            self._current = None
-        self._pending_thumbs = []
         for p in papers:
             flow.append(self._tile(p))
         wrap = Adw.PreferencesGroup()
@@ -272,6 +304,8 @@ class DisplayPage(Adw.PreferencesPage):
 
     def __init__(self):
         super().__init__(title="Display", icon_name="video-display-symbolic")
+        self.add(header_card("display", "Display",
+                             "Resolution, scale and rotation of your screens."))
         self._groups: list[Adw.PreferencesGroup] = []
         self._build()
 
@@ -443,6 +477,8 @@ class DisplayPage(Adw.PreferencesPage):
 class InputPage(Adw.PreferencesPage):
     def __init__(self):
         super().__init__(title="Input", icon_name="input-touchpad-symbolic")
+        self.add(header_card("input", "Input",
+                             "Touchpad, pointer and typing behaviour."))
 
         tp = Adw.PreferencesGroup(title="Touchpad")
         self.add(tp)
@@ -517,6 +553,8 @@ class KeyboardPage(Adw.PreferencesPage):
 
     def __init__(self):
         super().__init__(title="Keyboard", icon_name="input-keyboard-symbolic")
+        self.add(header_card("keyboard", "Keyboard",
+                             "Shortcuts, and a live key tester."))
 
         t = Adw.PreferencesGroup(
             title="Key tester",
@@ -561,6 +599,8 @@ class KeyboardPage(Adw.PreferencesPage):
 class PowerPage(Adw.PreferencesPage):
     def __init__(self):
         super().__init__(title="Power", icon_name="battery-symbolic")
+        self.add(header_card("power", "Power",
+                             "Battery, power profile and idle behaviour."))
 
         profiles, current = b.power_profiles()
         g = Adw.PreferencesGroup(title="Power profile")
@@ -609,6 +649,8 @@ class PowerPage(Adw.PreferencesPage):
 class SystemPage(Adw.PreferencesPage):
     def __init__(self):
         super().__init__(title="System", icon_name="computer-symbolic")
+        self.add(header_card("system", "System",
+                             "About this computer."))
         g = Adw.PreferencesGroup(title="System information")
         self.add(g)
         loading = Adw.ActionRow(title="Loading…")
@@ -655,6 +697,8 @@ class NetworkPage(BusyPage):
 
     def __init__(self):
         super().__init__(title="Network", icon_name="network-wireless-symbolic")
+        self.add(header_card("wifi", "Network",
+                             "Wi-Fi networks and your current connection."))
         self._init_groups()
         self._known: set[str] = set()
         self._placeholder("Wi-Fi")
@@ -825,6 +869,8 @@ class BluetoothPage(BusyPage):
 
     def __init__(self):
         super().__init__(title="Bluetooth", icon_name="network-bluetooth-symbolic")
+        self.add(header_card("bluetooth", "Bluetooth",
+                             "Pair and connect headphones, keyboards and more."))
         self._init_groups()
         self._placeholder("Bluetooth")
         GLib.idle_add(self._refresh)
@@ -923,6 +969,8 @@ class AudioPage(BusyPage):
 
     def __init__(self):
         super().__init__(title="Audio", icon_name="audio-speakers-symbolic")
+        self.add(header_card("sound", "Sound",
+                             "Choose output and input devices."))
         self._init_groups()
         self._radio: dict[str, Gtk.CheckButton] = {}
         self._vol_timer: dict[int, int] = {}
@@ -1017,6 +1065,105 @@ class AudioPage(BusyPage):
                                       else f"Could not change mute: {out}"))
 
 
+# ---------------------------------------------------------------- Appearance
+class AppearancePage(Adw.PreferencesPage):
+    """Live dials for the window's glass look.
+
+    Moving a slider re-applies the stylesheet immediately (rate-limited so a drag
+    stays smooth) and saves ~/.config/rice/appearance.json shortly after you stop
+    (atomic write: the file is never half-written).
+    """
+
+    _DIALS = (
+        ("opacity", "Window opacity",
+         "How solid the main area is. Lower lets more wallpaper show through."),
+        ("sidebar_opacity", "Sidebar glass",
+         "Lower makes the sidebar more see-through."),
+        ("tint", "Palette tint",
+         "How much of your wallpaper colours is mixed into the grey surface."),
+    )
+
+    def __init__(self):
+        super().__init__(title="Appearance", icon_name="applications-graphics-symbolic")
+        self._values = theme.load_appearance()
+        self._scales: dict[str, Gtk.Scale] = {}
+        self._labels: dict[str, Gtk.Label] = {}
+        self._apply_id = self._save_id = None
+
+        self.add(header_card("appearance", "Appearance",
+                             "How this window looks: glass, opacity and tint."))
+
+        group = Adw.PreferencesGroup(title="Window")
+        for key, title, sub in self._DIALS:
+            lo, hi = theme._LIMITS[key]
+            scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, lo, hi, 0.01)
+            scale.set_value(self._values[key])
+            scale.set_draw_value(False)
+            scale.set_size_request(190, -1)
+            scale.set_valign(Gtk.Align.CENTER)
+            label = Gtk.Label(label=self._fmt(self._values[key]), width_chars=4, xalign=1)
+            label.add_css_class("dim-label")
+            scale.connect("value-changed", self._on_changed, key)
+            row = Adw.ActionRow(title=title, subtitle=sub)
+            row.add_suffix(label)
+            row.add_suffix(scale)
+            group.add(row)
+            self._scales[key], self._labels[key] = scale, label
+        reset = Adw.ActionRow(title="Reset to defaults")
+        btn = Gtk.Button(label="Reset", valign=Gtk.Align.CENTER)
+        btn.connect("clicked", self._on_reset)
+        reset.add_suffix(btn)
+        group.add(reset)
+        self.add(group)
+
+        colours = Adw.PreferencesGroup(
+            title="Colours",
+            description="Accent and tile colours follow your wallpaper. Change the "
+                        "wallpaper, then press Regenerate on the Wallpaper page.")
+        swatches = Gtk.Box(spacing=8, valign=Gtk.Align.CENTER)
+        for key in theme.SWATCHES:
+            dot = Gtk.Box()
+            dot.add_css_class("swatch")
+            dot.add_css_class(f"swatch-{key}")
+            dot.set_tooltip_text(key)
+            swatches.append(dot)
+        row = Adw.ActionRow(title="Palette")
+        row.add_suffix(swatches)
+        colours.add(row)
+        self.add(colours)
+
+    @staticmethod
+    def _fmt(value: float) -> str:
+        return f"{round(value * 100)}%"
+
+    def _on_changed(self, scale, key):
+        value = scale.get_value()
+        self._values[key] = value
+        self._labels[key].set_label(self._fmt(value))
+        if self._apply_id is None:           # at most one restyle per 60 ms while dragging
+            self._apply_id = GLib.timeout_add(60, self._apply_now)
+        if self._save_id is not None:
+            GLib.source_remove(self._save_id)
+        self._save_id = GLib.timeout_add(500, self._save_now)
+
+    def _apply_now(self):
+        self._apply_id = None
+        reload_style(self._values)
+        return False
+
+    def _save_now(self):
+        self._save_id = None
+        try:
+            theme.save_appearance(self._values)
+        except OSError as exc:
+            toast(self, f"Could not save appearance: {exc}")
+        return False
+
+    def _on_reset(self, _btn):
+        for key, value in theme.APPEARANCE_DEFAULTS.items():
+            self._scales[key].set_value(value)   # fires value-changed: applies + saves
+
+
 # ---------------------------------------------------------------- window
 # Pages in sidebar order. The one place a page is registered — the sidebar
 # list and the ViewStack are both built from this tuple.
@@ -1028,6 +1175,7 @@ PAGE_META = (
     (NetworkPage, Entry("Network", "wifi", 0, "wi-fi wifi wireless ssid internet")),
     (BluetoothPage, Entry("Bluetooth", "bluetooth", 0, "pair devices headphones")),
     (WallpaperPage, Entry("Wallpaper", "wallpaper", 1, "background picture image theme")),
+    (AppearancePage, Entry("Appearance", "appearance", 1, "opacity transparency glass tint colour theme dark")),
     (DisplayPage, Entry("Display", "display", 1, "monitor resolution scale refresh rotation")),
     (AudioPage, Entry("Sound", "sound", 1, "audio volume speakers microphone output input")),
     (KeyboardPage, Entry("Keyboard", "keyboard", 2, "shortcuts keybindings keys")),
@@ -1103,6 +1251,25 @@ class Window(Adw.ApplicationWindow):
         profiling.watch_window(self)  # no-op unless RICE_SETTINGS_PROFILE=1
 
 
+_STYLE: dict = {"provider": None}
+
+
+def reload_style(appearance: dict | None = None) -> None:
+    """(Re)build the stylesheet from the live palette and the appearance dials and
+    apply it to every window at once. Used at startup and by the Appearance page,
+    so moving a slider changes the window immediately."""
+    css = theme.build_css(theme.load_palette(),
+                          theme.load_appearance() if appearance is None else appearance)
+    if _STYLE["provider"] is None:
+        provider = Gtk.CssProvider()
+        provider.connect("parsing-error",
+                         lambda _p, sec, err: print(f"style.css: {sec.to_string()}: {err}"))
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        _STYLE["provider"] = provider
+    _STYLE["provider"].load_from_string(css)
+
+
 def install_style() -> None:
     """Load the translucent macOS-dark stylesheet and force the dark scheme.
 
@@ -1110,13 +1277,7 @@ def install_style() -> None:
     gtk-application-prefer-dark-theme setting. Sway does not provide the
     colour-scheme portal setting, so we choose it ourselves.
     """
-    provider = Gtk.CssProvider()
-    provider.connect("parsing-error",
-                     lambda _p, sec, err: print(f"style.css: {sec.to_string()}: {err}"))
-    provider.load_from_string(
-        theme.build_css(theme.load_palette(), theme.load_appearance()))
-    Gtk.StyleContext.add_provider_for_display(
-        Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    reload_style()
     Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
 
 
