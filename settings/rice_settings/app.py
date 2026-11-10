@@ -33,6 +33,7 @@ gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Adw, Gdk, GdkPixbuf, GLib, GObject, Gtk  # noqa: E402
 
 from . import backend as b  # noqa: E402
+from . import backend_battery as bbat  # noqa: E402
 from . import backend_health as bh  # noqa: E402
 from . import profiling  # noqa: E402
 from . import theme  # noqa: E402
@@ -599,13 +600,31 @@ class KeyboardPage(Adw.PreferencesPage):
 
 # ---------------------------------------------------------------- Power
 class PowerPage(Adw.PreferencesPage):
+    """Battery facts (live, from sysfs), power management, lid and idle notes.
+
+    The battery rows refresh every 5 s while the page is on screen and never
+    touch a subprocess (it is all file reads), so it costs nothing when hidden.
+    """
+
     def __init__(self):
         super().__init__(title="Power", icon_name="battery-symbolic")
-        self.add(header_card("power", "Power",
-                             "Battery, power profile and idle behaviour."))
+        self._header = header_card("power", "Power",
+                                   "Battery, charging and idle behaviour.")
+        self.add(self._header)
+
+        group = Adw.PreferencesGroup(title="Battery")
+        self._rows: dict[str, Adw.ActionRow] = {}
+        for key, title in (("charge", "Charge"), ("health", "Battery health"),
+                           ("cycles", "Charge cycles"), ("draw", "Power draw"),
+                           ("limit", "Charge limit")):
+            row = Adw.ActionRow(title=title, use_markup=False)
+            row.set_subtitle_lines(3)
+            group.add(row)
+            self._rows[key] = row
+        self.add(group)
 
         profiles, current = b.power_profiles()
-        g = Adw.PreferencesGroup(title="Power profile")
+        g = Adw.PreferencesGroup(title="Power management")
         self.add(g)
         if profiles:
             row = Adw.ComboRow(title="Profile")
@@ -614,24 +633,17 @@ class PowerPage(Adw.PreferencesPage):
                 row.set_selected(profiles.index(current))
             row.connect("notify::selected", self._on_profile, profiles)
             g.add(row)
+        elif bbat.tlp_active():
+            row = Adw.ActionRow(title="Managed by TLP", use_markup=False)
+            ac = bbat.on_ac()
+            row.set_subtitle("TLP tunes the CPU, disks and Wi-Fi automatically"
+                             + ("" if ac is None else
+                                f"; currently using its {'AC' if ac else 'battery'} profile."))
+            g.add(row)
         else:
             g.add(Adw.ActionRow(
-                title="power-profiles-daemon not available",
-                subtitle="Install it, and do not run TLP at the same time — "
-                         "they conflict"))
-
-        bat = b.battery_info()
-        bg = Adw.PreferencesGroup(title="Battery")
-        self.add(bg)
-        if bat:
-            bg.add(Adw.ActionRow(title="Charge",
-                                 subtitle=f"{bat.get('capacity','?')}% "
-                                          f"({bat.get('status','?')})"))
-            if "health" in bat:
-                bg.add(Adw.ActionRow(
-                    title="Health", subtitle=f"{bat['health']} of design capacity"))
-        else:
-            bg.add(Adw.ActionRow(title="No battery detected"))
+                title="No power manager detected",
+                subtitle="Install power-profiles-daemon or TLP (not both: they conflict)"))
 
         lid = Adw.PreferencesGroup(
             title="Lid and idle",
@@ -640,6 +652,54 @@ class PowerPage(Adw.PreferencesPage):
                         "never frozen mid-write. Idle locks at 10 minutes and "
                         "blanks at 15; a visible VM console suppresses both.")
         self.add(lid)
+
+        self._timer = None
+        self.connect("map", self._on_map)
+        self.connect("unmap", self._on_unmap)
+        self._refresh()
+
+    # ---- live battery rows -------------------------------------------------
+    def _on_map(self, _w):
+        self._refresh()
+        if self._timer is None:
+            self._timer = GLib.timeout_add_seconds(5, self._refresh)
+
+    def _on_unmap(self, _w):
+        if self._timer is not None:
+            GLib.source_remove(self._timer)
+            self._timer = None
+
+    def _refresh(self):
+        bat = bbat.read_battery()
+        rows = self._rows
+        if bat is None:
+            set_card_status(self._header, "No battery detected")
+            rows["charge"].set_subtitle("This computer has no battery")
+            for k in ("health", "cycles", "draw", "limit"):
+                rows[k].set_visible(False)
+            return True
+        cap = f"{bat['capacity']}%" if bat["capacity"] is not None else "?"
+        left = bbat.format_hours(bat["hours"])
+        tail = (f"  ·  about {left} left" if bat["status"] == "Discharging" and left
+                else f"  ·  about {left} to full" if bat["status"] == "Charging" and left
+                else "")
+        rows["charge"].set_subtitle(f"{cap}  ·  {bat['status']}{tail}")
+        set_card_status(self._header, f"{cap}  ·  {bat['status']}")
+        if bat["health_pct"] is not None:
+            detail = (f"{bat['full_wh']:.1f} Wh now, {bat['design_wh']:.1f} Wh when new"
+                      if bat["full_wh"] and bat["design_wh"] else "")
+            rows["health"].set_subtitle(
+                f"{bat['health_pct']:.0f}% of original capacity  ·  {bat['health_label']}"
+                + (f"\n{detail}" if detail else ""))
+        rows["health"].set_visible(bat["health_pct"] is not None)
+        rows["cycles"].set_subtitle(str(bat["cycles"]) if bat["cycles"] is not None else "unknown")
+        rows["draw"].set_subtitle(f"{bat['power_w']:.1f} W" if bat["power_w"] else "—")
+        limit = bbat.describe_charge_limit(bat["start_threshold"], bat["end_threshold"])
+        if bat["thresholds_supported"] and (bat["end_threshold"] or 100) >= 100:
+            limit += ("\nStopping at about 80% slows battery wear. Changing it needs the "
+                      "privileged helper, which is the next feature.")
+        rows["limit"].set_subtitle(limit)
+        return True       # keep the timer running
 
     def _on_profile(self, row, _p, profiles):
         okd, out = b.set_power_profile(profiles[row.get_selected()])
