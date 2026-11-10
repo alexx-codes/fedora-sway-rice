@@ -11,6 +11,7 @@ display. This module is presentation only.
 from __future__ import annotations
 
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -35,6 +36,7 @@ from gi.repository import Adw, Gdk, GdkPixbuf, GLib, GObject, Gtk  # noqa: E402
 from . import backend as b  # noqa: E402
 from . import backend_battery as bbat  # noqa: E402
 from . import backend_health as bh  # noqa: E402
+from . import backend_updates as bu  # noqa: E402
 from . import profiling  # noqa: E402
 from . import theme  # noqa: E402
 from .sidebar import Entry, Sidebar  # noqa: E402
@@ -1366,6 +1368,142 @@ class HealthPage(BusyPage):
         dlg.present(self.get_root())
 
 
+# ---------------------------------------------------------------- Updates
+class AdvisoryRow(Adw.ActionRow):
+    """One pending security advisory."""
+
+    _BADGE = {"Critical": "error", "Important": "warning"}
+
+    def __init__(self):
+        super().__init__(use_markup=False)
+        self.data: dict | None = None
+        self._tag = Gtk.Label(valign=Gtk.Align.CENTER)
+        self._tag.add_css_class("caption-heading")
+        self.add_suffix(self._tag)
+
+    @property
+    def sort_key(self):
+        return (bu.SEVERITY_ORDER.get(self.data["severity"], 9), self.data["package"])
+
+    def update(self, a: dict) -> None:
+        self.data = a
+        name = re.sub(r"-\d.*$", "", a["package"]) or a["package"]
+        self.set_title(name)
+        self.set_subtitle(a["id"])
+        sev = "Unrated" if a["severity"] in ("None", "") else a["severity"]
+        self._tag.set_label(sev)
+        for css in self._BADGE.values():
+            self._tag.remove_css_class(css)
+        if sev in self._BADGE:
+            self._tag.add_css_class(self._BADGE[sev])
+
+
+class UpdatesPage(BusyPage):
+    """Pending updates: packages, security advisories, Flatpaks. Read-only.
+
+    Checks run in parallel on a worker thread (about 3 s) and the result is cached,
+    so the page opens with the last known numbers and refreshes underneath.
+    Installing is never automatic: the button opens `sudo dnf upgrade` in a terminal
+    where you read the list and enter your own password.
+    """
+
+    _SHOW = 25
+
+    def __init__(self):
+        super().__init__(title="Updates", icon_name="software-update-available-symbolic")
+        self._header = header_card("updates", "Software updates", "Checking…")
+        self.add(self._header)
+
+        actions = Adw.PreferencesGroup()
+        check = Adw.ActionRow(title="Check for updates", use_markup=False)
+        self._check = Gtk.Button(label="Check now", valign=Gtk.Align.CENTER)
+        self._check.connect("clicked", lambda _b: self._run_check(self._check))
+        check.add_suffix(self._check)
+        actions.add(check)
+        install = Adw.ActionRow(
+            title="Install updates", use_markup=False,
+            subtitle="Opens a terminal running sudo dnf upgrade. You review the "
+                     "list and type your own password there.")
+        self._install = Gtk.Button(label="Open in terminal", valign=Gtk.Align.CENTER)
+        self._install.add_css_class("suggested-action")
+        self._install.set_sensitive(bu.upgrade_command() is not None)
+        self._install.connect("clicked", self._on_install)
+        install.add_suffix(self._install)
+        actions.add(install)
+        self.add(actions)
+
+        summary = Adw.PreferencesGroup(title="Summary")
+        self._rows: dict[str, Adw.ActionRow] = {}
+        for key, title in (("packages", "Packages"), ("security", "Security advisories"),
+                           ("flatpak", "Flatpak apps"), ("checked", "Last checked")):
+            row = Adw.ActionRow(title=title, use_markup=False)
+            summary.add(row)
+            self._rows[key] = row
+        self.add(summary)
+
+        self._sec_sync = RowSync(lambda _a: AdvisoryRow())
+        self._sec = Adw.PreferencesGroup(title="Security updates")
+        self._sec.add(self._sec_sync.listbox)
+        self._sec.set_visible(False)
+        self.add(self._sec)
+        self._more = Adw.PreferencesGroup()
+        self._more_row = Adw.ActionRow(use_markup=False)
+        self._more.add(self._more_row)
+        self._more.set_visible(False)
+        self.add(self._more)
+
+        cached = bu.load_cache()
+        if cached:
+            self._show(cached)
+        stale = cached is None or time.time() - cached["checked"] > 1800
+        if stale:
+            GLib.idle_add(self._run_check, None)
+
+    def _run_check(self, widget):
+        def work():
+            result = bu.collect()
+            try:
+                bu.save_cache(result)
+            except OSError:
+                pass
+            return result
+        self.run_bg(widget, "Checking…", work, None, then=self._show)
+        return False
+
+    def _show(self, r):
+        pk, sec, fp = r.get("dnf"), r.get("security"), r.get("flatpak")
+        counts = bu.summarise_security(sec or [])
+        urgent = counts.get("Critical", 0) + counts.get("Important", 0)
+        if pk is None:
+            status = "dnf is not available"
+        elif not pk and not (fp or []):
+            status = "Everything is up to date"
+        else:
+            status = f"{len(pk)} updates available"
+            if urgent:
+                status += f"  ·  {urgent} important security"
+        set_card_status(self._header, status)
+        self._rows["packages"].set_subtitle("unknown" if pk is None else str(len(pk)))
+        order = ("Critical", "Important", "Moderate", "Low")
+        detail = "  ·  ".join(f"{counts[k]} {k.lower()}" for k in order if counts.get(k))
+        self._rows["security"].set_subtitle(
+            "unknown" if sec is None else (f"{len(sec)}  ({detail})" if sec else "None"))
+        self._rows["flatpak"].set_subtitle(
+            "Flatpak is not installed" if fp is None else str(len(fp)))
+        self._rows["checked"].set_subtitle(bu.describe_age(r["checked"]))
+        shown = (sec or [])[:self._SHOW]
+        self._sec_sync.sync(shown, key=lambda a: a["id"])
+        self._sec.set_visible(bool(shown))
+        extra = len(sec or []) - len(shown)
+        self._more.set_visible(extra > 0)
+        if extra > 0:
+            self._more_row.set_title(f"…and {extra} more (see the terminal for the full list)")
+
+    def _on_install(self, _btn):
+        if not bu.open_upgrade_terminal():
+            toast(self, "No terminal found. Run: sudo dnf upgrade")
+
+
 # ---------------------------------------------------------------- Appearance
 class AppearancePage(Adw.PreferencesPage):
     """Live dials for the window's glass look.
@@ -1482,6 +1620,7 @@ PAGE_META = (
     (KeyboardPage, Entry("Keyboard", "keyboard", 2, "shortcuts keybindings keys")),
     (InputPage, Entry("Input", "input", 2, "touchpad mouse tap scroll trackpoint")),
     (PowerPage, Entry("Power", "power", 2, "battery profile lid suspend")),
+    (UpdatesPage, Entry("Updates", "updates", 3, "software packages upgrade security patches dnf flatpak")),
     (HealthPage, Entry("Health", "health", 3, "problems errors failed services duplicate processes logs")),
     (SystemPage, Entry("System", "system", 3, "about info hardware kernel memory")),
 )
