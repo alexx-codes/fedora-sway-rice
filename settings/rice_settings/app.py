@@ -36,6 +36,7 @@ from gi.repository import Adw, Gdk, GdkPixbuf, GLib, GObject, Gtk  # noqa: E402
 from . import backend as b  # noqa: E402
 from . import backend_battery as bbat  # noqa: E402
 from . import backend_defaults as bdef  # noqa: E402
+from . import backend_fingerprint as bfp  # noqa: E402
 from . import backend_health as bh  # noqa: E402
 from . import backend_keyboard as kb  # noqa: E402
 from . import backend_security as bs  # noqa: E402
@@ -1929,6 +1930,170 @@ class StartupPage(BusyPage):
         return False
 
 
+# ---------------------------------------------------------------- Fingerprint
+class FingerRow(Adw.ActionRow):
+    """One enrolled finger with a Delete button."""
+
+    def __init__(self, on_delete):
+        super().__init__(use_markup=False)
+        self.data: str | None = None
+        self.add_prefix(Gtk.Image.new_from_icon_name("emblem-ok-symbolic"))
+        self._del = Gtk.Button(label="Delete", valign=Gtk.Align.CENTER)
+        self._del.add_css_class("flat")
+        self._del.connect("clicked", lambda btn: on_delete(btn, self.data))
+        self.add_suffix(self._del)
+
+    @property
+    def sort_key(self):
+        order = bfp.FINGERS
+        return order.index(self.data) if self.data in order else 99
+
+    def update(self, finger: str) -> None:
+        self.data = finger
+        self.set_title(bfp.finger_label(finger))
+        self.set_subtitle("Enrolled")
+
+
+class FingerprintPage(BusyPage):
+    """Manage the fingers stored in the reader (fprintd).
+
+    Opening the page only READS (no password prompt). Enrolling and deleting need
+    administrator-style authorisation, so a password prompt appears when you press
+    those buttons, and the page says so first. This does NOT change what the lock
+    screen or sudo accept; it only manages which fingers the reader knows."""
+
+    def __init__(self):
+        super().__init__(title="Fingerprint", icon_name="fingerprint-symbolic")
+        self._header = header_card("fingerprint", "Fingerprint", "Checking the reader…")
+        self.add(self._header)
+        self._stages = 5
+        self._session = None
+        self._enrolled: list[str] = []
+
+        self._sync = RowSync(lambda _f: FingerRow(self._on_delete), "No fingerprints enrolled")
+        self._list_group = Adw.PreferencesGroup(title="Enrolled fingers")
+        self._list_group.add(self._sync.listbox)
+        self.add(self._list_group)
+
+        self._add_group = Adw.PreferencesGroup(
+            title="Add a fingerprint",
+            description="A password prompt will appear when you press Enroll. This only "
+                        "stores a finger in the reader; it does not change what the lock "
+                        "screen or sudo accept.")
+        self._combo = Adw.ComboRow(title="Finger")
+        self._add_group.add(self._combo)
+        enroll = Adw.ActionRow(title="Start enrolling", use_markup=False)
+        self._enroll_btn = Gtk.Button(label="Enroll…", valign=Gtk.Align.CENTER)
+        self._enroll_btn.add_css_class("suggested-action")
+        self._enroll_btn.connect("clicked", self._on_enroll)
+        enroll.add_suffix(self._enroll_btn)
+        self._add_group.add(enroll)
+        self.add(self._add_group)
+
+        self._panel = Adw.PreferencesGroup(title="Enrolling")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=12,
+                      margin_bottom=12, margin_start=12, margin_end=12)
+        self._msg = Gtk.Label(label="", xalign=0, wrap=True)
+        self._bar = Gtk.ProgressBar()
+        self._cancel = Gtk.Button(label="Cancel", halign=Gtk.Align.END)
+        self._cancel.connect("clicked", lambda _b: self._cancel_session())
+        for w in (self._msg, self._bar, self._cancel):
+            box.append(w)
+        card = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        card.add_css_class("boxed-list")
+        card.append(box)
+        self._panel.add(card)
+        self._panel.set_visible(False)
+        self.add(self._panel)
+
+        self.connect("unmap", lambda _w: self._cancel_session())   # always release the reader
+        GLib.idle_add(self._load)
+
+    # ---- read-only loading --------------------------------------------------
+    def _load(self):
+        def work():
+            return bfp.device_info(), bfp.list_fingers()
+        self.run_bg(None, None, work, None, then=lambda r: self._show(*r))
+        return False
+
+    def _show(self, info, fingers):
+        self._enrolled = fingers
+        if not info["available"]:
+            set_card_status(self._header, "No fingerprint reader found")
+            self._list_group.set_visible(False)
+            self._add_group.set_visible(False)
+            return
+        self._stages = info["stages"] or 5
+        n = len(fingers)
+        set_card_status(self._header, f"{info['name']}  ·  "
+                        + (f"{n} finger{'s' if n != 1 else ''} enrolled" if n else "no fingers enrolled"))
+        self._sync.sync(fingers, key=lambda f: f)
+        free = [f for f in bfp.FINGERS if f not in fingers]
+        self._free = free
+        self._combo.set_model(Gtk.StringList.new([bfp.finger_label(f) for f in free]))
+        self._enroll_btn.set_sensitive(bool(free) and self._session is None)
+
+    # ---- enrolling (prompts for a password) ------------------------------------
+    def _on_enroll(self, _btn):
+        if self._session is not None or not self._free:
+            return
+        finger = self._free[self._combo.get_selected()]
+        try:
+            device = bfp.GDBusDevice()
+        except GLib.Error as exc:
+            toast(self, f"Fingerprint reader unavailable: {exc.message}")
+            return
+        self._enroll_btn.set_sensitive(False)
+        self._combo.set_sensitive(False)
+        self._panel.set_visible(True)
+        self._bar.set_fraction(0)
+        self._msg.set_label("Waiting for permission… enter your password when asked.")
+        self._session = bfp.EnrollSession(device, finger, self._stages, self._on_event)
+        self._session.start()
+
+    def _on_event(self, ev):
+        kind = ev["kind"]
+        self._bar.set_fraction(ev["stages_done"] / ev["stages_total"])
+        if kind == "progress":
+            self._msg.set_label(f"{ev['message']}  ({ev['stages_done']} of {ev['stages_total']})")
+        elif kind == "retry":
+            self._msg.set_label(ev["message"])
+        else:                                    # done | failed | error: the session has ended
+            self._session = None
+            self._combo.set_sensitive(True)
+            self._panel.set_visible(False)
+            toast(self, ev["message"])
+            self._load()
+
+    def _cancel_session(self):
+        if self._session is not None:
+            self._session.cancel()
+            self._session = None
+            self._panel.set_visible(False)
+            self._combo.set_sensitive(True)
+            self._enroll_btn.set_sensitive(bool(getattr(self, "_free", [])))
+
+    # ---- deleting (prompts for a password) --------------------------------------
+    def _on_delete(self, btn, finger):
+        dlg = Adw.AlertDialog(
+            heading=f"Delete the {bfp.finger_label(finger).lower()}?",
+            body="This removes the stored fingerprint from the reader. A password prompt "
+                 "will appear.")
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("delete", "Delete")
+        dlg.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.set_close_response("cancel")
+
+        def on_resp(_d, resp):
+            if resp == "delete":
+                self.run_bg(btn, "Deleting…", lambda: bfp.delete_finger(finger),
+                            lambda okd, out: "Fingerprint deleted" if okd else f"Could not delete: {out}",
+                            then=lambda _r: self._load())
+
+        dlg.connect("response", on_resp)
+        dlg.present(self.get_root())
+
+
 # ---------------------------------------------------------------- Appearance
 class AppearancePage(Adw.PreferencesPage):
     """Live dials for the window's glass look.
@@ -2047,6 +2212,7 @@ PAGE_META = (
     (PowerPage, Entry("Power", "power", 2, "battery profile lid suspend")),
     (DefaultsPage, Entry("Default apps", "defaults", 2, "browser pdf editor files open with mime")),
     (SecurityPage, Entry("Security", "security", 3, "protection checklist encryption secure boot selinux")),
+    (FingerprintPage, Entry("Fingerprint", "fingerprint", 3, "finger reader biometric enroll unlock")),
     (FirewallPage, Entry("Firewall", "firewall", 3, "ports listening network exposed services open")),
     (UpdatesPage, Entry("Updates", "updates", 4, "software packages upgrade security patches dnf flatpak")),
     (StartupPage, Entry("Startup", "startup", 4, "services login autostart idle lock screen timeout sleep")),
