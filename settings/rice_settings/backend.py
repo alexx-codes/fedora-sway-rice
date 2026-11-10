@@ -84,10 +84,15 @@ def _key_for(line: str) -> str:
     """Identity of a setting, so rewriting one doesn't duplicate it.
 
     'output eDP-1 scale 2' and 'output eDP-1 scale 1.5' must collide;
-    'output eDP-1 scale 2' and 'output eDP-1 transform 90' must not.
+    'output eDP-1 scale 2' and 'output eDP-1 transform 90' must not;
+    'output eDP-1 enable' and 'output eDP-1 disable' are the same knob and
+    must collide, not both linger in the block.
     """
     parts = line.split()
     if parts and parts[0] in ("output", "input"):
+        if (parts[0] == "output" and len(parts) > 2
+                and parts[2] in ("enable", "disable")):
+            return f"output {parts[1]} enable"
         # <cmd> <device> <property>
         return " ".join(parts[:3])
     if parts and parts[0] == "seat":
@@ -263,6 +268,31 @@ def set_output_transform(name: str, transform: str) -> tuple[bool, str]:
     return okd, out
 
 
+def set_output_mode(name: str, width: int, height: int,
+                    refresh_hz: float) -> tuple[bool, str]:
+    line = f"output {name} mode {width}x{height}@{refresh_hz:g}Hz"
+    okd, out = apply_live(line)
+    if okd:
+        set_setting(line)
+    return okd, out
+
+
+def set_output_enabled(name: str, on: bool) -> tuple[bool, str]:
+    line = f"output {name} {'enable' if on else 'disable'}"
+    okd, out = apply_live(line)
+    if okd:
+        set_setting(line)
+    return okd, out
+
+
+def set_output_position(name: str, x: int, y: int) -> tuple[bool, str]:
+    line = f"output {name} position {x} {y}"
+    okd, out = apply_live(line)
+    if okd:
+        set_setting(line)
+    return okd, out
+
+
 # ---------------------------------------------------------------- input
 def inputs() -> list[dict]:
     rc, out = run(["swaymsg", "-t", "get_inputs", "-r"])
@@ -280,6 +310,318 @@ def set_input_option(identifier: str, prop: str, value: str) -> tuple[bool, str]
     if okd:
         set_setting(line)
     return okd, out
+
+
+# ---------------------------------------------------------------- network
+# nmcli, matching scripts/toggle-wifi.sh and scripts/connect-wifi.sh. Nothing
+# is persisted here — NetworkManager owns its own connection store.
+def _nmcli_split(record: str) -> list[str]:
+    """Split one `nmcli -t` line on unescaped ':' and unescape each field.
+
+    Terse output escapes ':' and '\\' inside a field as '\\:' and '\\\\', so an
+    SSID containing a colon does not blow the column count.
+    """
+    fields: list[str] = []
+    cur: list[str] = []
+    it = iter(record)
+    for ch in it:
+        if ch == "\\":
+            cur.append(next(it, ""))
+        elif ch == ":":
+            fields.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    fields.append("".join(cur))
+    return fields
+
+
+def wifi_radio() -> bool:
+    rc, out = run(["nmcli", "-t", "radio", "wifi"])
+    return rc == 0 and out.strip() == "enabled"
+
+
+def set_wifi_radio(on: bool) -> tuple[bool, str]:
+    rc, out = run(["nmcli", "radio", "wifi", "on" if on else "off"])
+    return rc == 0, out
+
+
+def wifi_rescan() -> tuple[bool, str]:
+    """Trigger a scan and wait for it. Blocks for seconds and errors when one
+    is already running, so callers run it off the UI thread; wifi_networks()
+    then reads the refreshed cache."""
+    rc, out = run(["nmcli", "device", "wifi", "rescan"], timeout=20)
+    return rc == 0, out
+
+
+def wifi_networks() -> list[dict]:
+    """Visible SSIDs, one entry per name (strongest reading wins), active flagged.
+
+    `--rescan no` reads NetworkManager's last scan and returns at once — an
+    implicit rescan here would block whatever thread called it. Freshness is a
+    separate, backgrounded wifi_rescan().
+    """
+    rc, out = run(["nmcli", "-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY",
+                   "device", "wifi", "list", "--rescan", "no"])
+    if rc != 0:
+        return []
+    seen: dict[str, dict] = {}
+    for line in out.splitlines():
+        if not line:
+            continue
+        f = _nmcli_split(line)
+        if len(f) < 4:
+            continue
+        in_use, ssid, signal, security = f[0].strip(), f[1], f[2], f[3].strip()
+        if not ssid:
+            continue  # hidden network — nothing to offer
+        try:
+            sig = int(signal)
+        except ValueError:
+            sig = 0
+        active = in_use == "*"
+        prev = seen.get(ssid)
+        if prev is None:
+            seen[ssid] = {"ssid": ssid, "signal": sig, "security": security,
+                          "secured": security not in ("", "--"),
+                          "active": active}
+        else:
+            if sig > prev["signal"]:
+                prev["signal"] = sig
+                prev["security"] = security
+                prev["secured"] = security not in ("", "--")
+            prev["active"] = prev["active"] or active
+    return sorted(seen.values(),
+                  key=lambda n: (not n["active"], -n["signal"], n["ssid"].lower()))
+
+
+def wifi_known() -> set[str]:
+    """Names of saved Wi-Fi (802-11-wireless) connection profiles.
+
+    Filtered by type on purpose: a VPN or ethernet profile that happens to
+    share a name with a visible SSID must not make that SSID look 'saved' and
+    send `connection up` at the wrong profile.
+    """
+    rc, out = run(["nmcli", "-t", "-f", "NAME,TYPE", "connection", "show"])
+    if rc != 0:
+        return set()
+    names: set[str] = set()
+    for line in out.splitlines():
+        f = _nmcli_split(line)
+        if len(f) >= 2 and f[1] == "802-11-wireless":
+            names.add(f[0])
+    return names
+
+
+def wifi_state() -> dict:
+    """Every read the Network page needs, gathered in one call so the page can
+    run it off the GTK thread."""
+    if not has("nmcli"):
+        return {"ok": False}
+    radio = wifi_radio()
+    return {
+        "ok": True,
+        "radio": radio,
+        "known": wifi_known(),
+        "active": wifi_active(),
+        "networks": wifi_networks() if radio else [],
+    }
+
+
+def wifi_active() -> dict:
+    """The active Wi-Fi connection as {name, device}, or {} if none."""
+    rc, out = run(["nmcli", "-t", "-f", "NAME,TYPE,DEVICE",
+                   "connection", "show", "--active"])
+    if rc != 0:
+        return {}
+    for line in out.splitlines():
+        f = _nmcli_split(line)
+        if len(f) >= 3 and f[1] == "802-11-wireless":
+            return {"name": f[0], "device": f[2]}
+    return {}
+
+
+def wifi_connect(ssid: str, known: bool,
+                 password: str | None = None) -> tuple[bool, str]:
+    """Bring up a Wi-Fi network. `known` is whether a saved profile named
+    `ssid` exists — the caller already has that list, so it isn't re-queried.
+
+    Enterprise/802.1X networks that aren't already saved need more than an SSID
+    and password and are not handled here; connect those once with nm-connection
+    -editor and this will bring the saved profile up.
+    """
+    if known and not password:
+        cmd = ["nmcli", "connection", "up", "id", ssid]
+    else:
+        cmd = ["nmcli", "device", "wifi", "connect", ssid]
+        if password:
+            cmd += ["password", password]
+    rc, out = run(cmd, timeout=45)
+    return rc == 0, out
+
+
+def wifi_disconnect(name: str) -> tuple[bool, str]:
+    rc, out = run(["nmcli", "connection", "down", "id", name], timeout=20)
+    return rc == 0, out
+
+
+def refresh_waybar_network() -> None:
+    """Poke waybar's network module so it repaints now instead of on its poll.
+    Mirrors scripts/connect-wifi.sh — RTMIN+8 must match `"signal": 8` on the
+    waybar network module."""
+    run(["pkill", "-RTMIN+8", "waybar"])
+
+
+# ---------------------------------------------------------------- bluetooth
+# bluetoothctl, matching scripts/toggle-bluetooth.sh (keeps bluez in the loop,
+# no direct D-Bus). Every call is timeout-bounded: when bluetooth.service is
+# stopped, bluetoothctl blocks on D-Bus activation indefinitely. The waybar
+# bluetooth module tracks BlueZ over D-Bus on its own, so nothing pokes it.
+_BT_DEV = re.compile(r"^Device ([0-9A-F:]{17})(?: (.*))?$")
+
+
+def _bt_device_lines(args: list[str], timeout: int = 5) -> dict[str, str]:
+    rc, out = run(["bluetoothctl", *args], timeout=timeout)
+    devs: dict[str, str] = {}
+    if rc != 0:
+        return devs
+    for line in out.splitlines():
+        m = _BT_DEV.match(line.strip())
+        if m:
+            devs[m.group(1)] = (m.group(2) or "").strip() or m.group(1)
+    return devs
+
+
+def bt_state() -> dict:
+    """Everything the Bluetooth page needs, in one timeout-bounded call.
+
+    Returns {"ok": False, "reason": str} when no controller answers, else
+    {"ok": True, "powered": bool, "devices": [{mac,name,paired,connected}]}.
+    """
+    if not has("bluetoothctl"):
+        return {"ok": False, "reason": "bluetoothctl is not installed (bluez)"}
+    rc, out = run(["bluetoothctl", "show"], timeout=5)
+    if rc != 0 or "Controller" not in out:
+        return {"ok": False,
+                "reason": "No Bluetooth controller is responding — the "
+                          "bluetooth service may be stopped "
+                          "(sudo systemctl enable --now bluetooth)"}
+    powered = "Powered: yes" in out
+    devices: list[dict] = []
+    if powered:
+        seen = _bt_device_lines(["devices"])
+        paired = _bt_device_lines(["devices", "Paired"])
+        connected = _bt_device_lines(["devices", "Connected"])
+        for mac in {*seen, *paired, *connected}:
+            devices.append({
+                "mac": mac,
+                "name": seen.get(mac) or paired.get(mac)
+                or connected.get(mac) or mac,
+                "paired": mac in paired,
+                "connected": mac in connected,
+            })
+        devices.sort(key=lambda d: (not d["connected"], not d["paired"],
+                                    d["name"].lower()))
+    return {"ok": True, "powered": powered, "devices": devices}
+
+
+def bt_set_power(on: bool) -> tuple[bool, str]:
+    rc, out = run(["bluetoothctl", "power", "on" if on else "off"], timeout=6)
+    return rc == 0, out
+
+
+def bt_scan(seconds: int = 10) -> tuple[bool, str]:
+    rc, out = run(["bluetoothctl", "--timeout", str(seconds), "scan", "on"],
+                  timeout=seconds + 5)
+    return rc == 0, out
+
+
+def bt_connect(mac: str) -> tuple[bool, str]:
+    rc, out = run(["bluetoothctl", "connect", mac], timeout=20)
+    return rc == 0, out
+
+
+def bt_disconnect(mac: str) -> tuple[bool, str]:
+    rc, out = run(["bluetoothctl", "disconnect", mac], timeout=12)
+    return rc == 0, out
+
+
+def bt_pair(mac: str) -> tuple[bool, str]:
+    """Pair, then trust and connect. Only "just works" pairing is handled —
+    a device that needs a PIN or passkey confirmation wants an interactive
+    agent this app doesn't run; pair those once with `bluetoothctl` by hand."""
+    rc, out = run(["bluetoothctl", "pair", mac], timeout=30)
+    if rc != 0:
+        return False, out
+    run(["bluetoothctl", "trust", mac], timeout=6)
+    rc, out = run(["bluetoothctl", "connect", mac], timeout=20)
+    return rc == 0, out
+
+
+def bt_forget(mac: str) -> tuple[bool, str]:
+    rc, out = run(["bluetoothctl", "remove", mac], timeout=8)
+    return rc == 0, out
+
+
+# ---------------------------------------------------------------- audio
+# wpctl, matching scripts/volume.sh. `wpctl status` is parsed text, not a
+# stable API, but it is the interface WirePlumber ships and the one volume.sh
+# already commits to — no pw-dump / new dependency. WirePlumber persists the
+# default-device and per-device volume choices, so nothing is written to
+# settings.conf.
+_WPCTL_SECTION = re.compile(r"^(Audio|Video|Settings)\s*$")
+_WPCTL_SUB = re.compile(r"^\s*[├└]─\s*(Sinks|Sources|Devices|Filters|Streams):")
+_WPCTL_NODE = re.compile(r"^\s*│?\s*(\*)?\s*(\d+)\.\s+(.*?)\s*$")
+_WPCTL_VOL = re.compile(r"\s*\[vol: ([\d.]+)( MUTED)?\]\s*$")
+
+
+def audio_nodes() -> dict:
+    """{"sinks": [...], "sources": [...]}, each item
+    {id:int, name:str, default:bool, volume:float|None, muted:bool}."""
+    result: dict[str, list[dict]] = {"sinks": [], "sources": []}
+    rc, out = run(["wpctl", "status"], timeout=6)
+    if rc != 0:
+        return result
+    section = sub = None
+    for line in out.splitlines():
+        ms = _WPCTL_SECTION.match(line)
+        if ms:
+            section, sub = ms.group(1), None
+            continue
+        msub = _WPCTL_SUB.match(line)
+        if msub:
+            sub = msub.group(1).lower()
+            continue
+        if section != "Audio" or sub not in ("sinks", "sources"):
+            continue
+        mn = _WPCTL_NODE.match(line)
+        if not mn:
+            continue
+        default, nid, rest = bool(mn.group(1)), int(mn.group(2)), mn.group(3)
+        mv = _WPCTL_VOL.search(rest)
+        volume = float(mv.group(1)) if mv else None
+        muted = bool(mv and mv.group(2))
+        name = _WPCTL_VOL.sub("", rest).strip()
+        result[sub].append({"id": nid, "name": name, "default": default,
+                            "volume": volume, "muted": muted})
+    return result
+
+
+def set_default_node(node_id: int) -> tuple[bool, str]:
+    rc, out = run(["wpctl", "set-default", str(node_id)])
+    return rc == 0, out
+
+
+def set_node_volume(node_id: int, fraction: float) -> tuple[bool, str]:
+    fraction = max(0.0, min(1.0, fraction))
+    rc, out = run(["wpctl", "set-volume", "-l", "1.0", str(node_id),
+                   f"{fraction:.2f}"])
+    return rc == 0, out
+
+
+def set_node_mute(node_id: int, muted: bool) -> tuple[bool, str]:
+    rc, out = run(["wpctl", "set-mute", str(node_id), "1" if muted else "0"])
+    return rc == 0, out
 
 
 # ---------------------------------------------------------------- keybinds

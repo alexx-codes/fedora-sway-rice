@@ -16,7 +16,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, GLib, Gtk  # noqa: E402
+from gi.repository import Adw, Gdk, GLib, GObject, Gtk  # noqa: E402
 
 from . import backend as b  # noqa: E402
 
@@ -29,8 +29,104 @@ def toast(page: Adw.PreferencesPage, text: str) -> None:
         win.toaster.add_toast(Adw.Toast(title=text, timeout=4))
 
 
+class GroupHost:
+    """Mixin for a PreferencesPage that swaps its whole body of groups.
+
+    Every dynamic page here rebuilds itself from scratch after an action
+    instead of mutating individual rows; this centralises the add/tear-down so
+    that lives in one place rather than four.
+    """
+
+    def _init_groups(self):
+        self._groups: list[Adw.PreferencesGroup] = []
+
+    def _add_group(self, group):
+        self.add(group)
+        self._groups.append(group)
+
+    def _clear_groups(self):
+        for g in self._groups:
+            self.remove(g)
+        self._groups = []
+
+    def _placeholder(self, title, text="Loading…"):
+        self._clear_groups()
+        g = Adw.PreferencesGroup(title=title)
+        g.add(Adw.ActionRow(title=text))
+        self._add_group(g)
+
+
+class BusyPage(GroupHost, Adw.PreferencesPage):
+    """A page whose slow work runs on a worker thread.
+
+    Backend calls here shell out to nmcli / bluetoothctl / wpctl / the theme
+    pipeline, any of which can block for seconds — a Wi-Fi connect, a Bluetooth
+    scan, an unresponsive D-Bus service. On the GTK thread that freezes the
+    window, so run_bg() hands the call to a daemon thread and reports back via
+    GLib.idle_add. One job runs at a time; a request made while busy is held as
+    a single pending job (newest wins) and starts when the current one ends.
+    """
+
+    _bg_busy = False
+    _pending: tuple | None = None
+
+    @staticmethod
+    def _alive(w) -> bool:
+        # A widget detached by an intervening rebuild is no longer rooted;
+        # set_sensitive()/set_label() on it would touch an orphan.
+        return w is not None and w.get_root() is not None
+
+    def run_bg(self, widget, busy_label, work, message, then=None):
+        if self._bg_busy:
+            self._pending = (widget, busy_label, work, message, then)
+            return
+        self._bg_busy = True
+
+        restore = None
+        if self._alive(widget):
+            widget.set_sensitive(False)
+            # Only swap the label of a button that actually has one — an
+            # icon-only button would keep the busy text and lose its icon.
+            if (busy_label is not None and hasattr(widget, "get_label")
+                    and widget.get_label()):
+                restore = widget.get_label()
+                widget.set_label(busy_label)
+
+        def finish(result, error):
+            self._bg_busy = False
+            try:
+                if self._alive(widget):
+                    widget.set_sensitive(True)
+                    if restore is not None:
+                        widget.set_label(restore)
+                if error is not None:
+                    toast(self, error)
+                    return False
+                text = message(*result) if message is not None else None
+                if text:
+                    toast(self, text)
+                if then is not None:
+                    then(result)
+            finally:
+                # Always hand off a job queued while this one ran, even if a
+                # callback above raised.
+                if self._pending is not None and not self._bg_busy:
+                    nxt, self._pending = self._pending, None
+                    self.run_bg(*nxt)
+            return False
+
+        def worker():
+            try:
+                result, error = work(), None
+            except Exception as exc:  # never lose the UI to a worker crash
+                result, error = None, str(exc)
+            GLib.idle_add(finish, result, error)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+
 # ---------------------------------------------------------------- Wallpaper
-class WallpaperPage(Adw.PreferencesPage):
+class WallpaperPage(BusyPage):
     def __init__(self):
         super().__init__(title="Wallpaper", icon_name="image-x-generic-symbolic")
 
@@ -90,38 +186,9 @@ class WallpaperPage(Adw.PreferencesPage):
 
     # regen_theme_from_wallpaper() / set_wallpaper() shell out to
     # theme-from-wallpaper.sh (matugen + theme-gen + `swaymsg reload`) with a
-    # 60 s timeout. Run on the GTK thread that would freeze the whole window,
-    # so both go through a worker thread and report back via GLib.idle_add.
-    def _run_bg(self, btn, busy_label, work, message):
-        if self._bg_busy:
-            return
-        self._bg_busy = True
-        btn.set_sensitive(False)
-        restore = btn.get_label() if busy_label is not None else None
-        if restore is not None:
-            btn.set_label(busy_label)
-
-        def finish(result):
-            self._bg_busy = False
-            btn.set_sensitive(True)
-            if restore is not None:
-                btn.set_label(restore)
-            toast(self, message(*result))
-            return False
-
-        def worker():
-            try:
-                result = work()
-            except Exception as exc:  # never lose the UI to a worker crash
-                result = (False, str(exc))
-            GLib.idle_add(finish, result)
-
-        threading.Thread(target=worker, daemon=True).start()
-
-    _bg_busy = False
-
+    # 60 s timeout — run through BusyPage.run_bg so the window stays alive.
     def _regen(self, btn):
-        self._run_bg(
+        self.run_bg(
             btn, "Regenerating…", b.regen_theme_from_wallpaper,
             lambda okd, out: "Theme regenerated from wallpaper" if okd
             else f"Could not regenerate theme: {out}")
@@ -133,33 +200,91 @@ class WallpaperPage(Adw.PreferencesPage):
             if out.startswith("note:"):
                 return f"Wallpaper set to {path.name} ({out[5:].strip()})"
             return f"Wallpaper set to {path.name}"
-        self._run_bg(btn, None, lambda: b.set_wallpaper(path), message)
+        self.run_bg(btn, None, lambda: b.set_wallpaper(path), message)
 
 
 # ---------------------------------------------------------------- Display
 class DisplayPage(Adw.PreferencesPage):
+    """Per-output resolution, refresh, scale, rotation, enable/disable and
+    arrangement — all through `swaymsg output …`, persisted to settings.conf
+    like the scale/rotation rows already were.
+
+    kanshi is not part of this rice, so there is no cross-session profile layer
+    to feed; these are live-and-persisted overrides, same as every other page.
+    """
+
+    _reverting = False
+
     def __init__(self):
         super().__init__(title="Display", icon_name="video-display-symbolic")
+        self._groups: list[Adw.PreferencesGroup] = []
+        self._build()
+
+    def _add(self, group):
+        self.add(group)
+        self._groups.append(group)
+
+    def _reload(self):
+        self._build()
+        return False
+
+    def _build(self):
+        for g in self._groups:
+            self.remove(g)
+        self._groups = []
         outs = b.outputs()
         if not outs:
             g = Adw.PreferencesGroup(title="No outputs")
             g.add(Adw.ActionRow(title="sway is not running",
                                 subtitle="Display settings need a live session"))
-            self.add(g)
+            self._add(g)
             return
+        active = sum(1 for o in outs if o.get("active"))
         for o in outs:
-            self.add(self._group(o))
+            self._add(self._group(o, outs, active))
 
-    def _group(self, o):
+    @staticmethod
+    def _mode_str(m: dict) -> str:
+        if not m:
+            return ""
+        return (f"{m['width']}x{m['height']}"
+                f"@{round(m.get('refresh', 0) / 1000)}Hz")
+
+    def _modes(self, o: dict) -> list[str]:
+        seen: list[str] = []
+        for m in o.get("modes", []):
+            s = self._mode_str(m)
+            if s and s not in seen:
+                seen.append(s)
+
+        def key(s: str):
+            res, rate = s.split("@")
+            w, h = res.split("x")
+            return (int(w) * int(h), int(rate.rstrip("Hz")))
+
+        return sorted(seen, key=key, reverse=True)
+
+    def _group(self, o, outs, active_count):
         name = o.get("name", "?")
-        mode = o.get("current_mode") or {}
         desc = " ".join(filter(None, [o.get("make"), o.get("model")])) or "display"
         g = Adw.PreferencesGroup(title=name, description=desc)
+        active = bool(o.get("active"))
 
-        g.add(Adw.ActionRow(
-            title="Resolution",
-            subtitle=f"{mode.get('width','?')}×{mode.get('height','?')} @ "
-                     f"{round(mode.get('refresh', 0) / 1000)} Hz"))
+        sw = Adw.SwitchRow(title="Enabled", active=active)
+        sw.connect("notify::active", self._on_enabled, name, active_count)
+        g.add(sw)
+        if not active:
+            return g  # sway reports no modes/scale for a disabled output
+
+        modes = self._modes(o)
+        cur = self._mode_str(o.get("current_mode") or {})
+        res = Adw.ComboRow(title="Resolution")
+        model = modes or ([cur] if cur else ["unknown"])
+        res.set_model(Gtk.StringList.new(model))
+        res.set_selected(model.index(cur) if cur in model else 0)
+        if modes:
+            res.connect("notify::selected", self._on_mode, name, modes)
+        g.add(res)
 
         scale = Adw.ComboRow(
             title="Scale",
@@ -167,8 +292,8 @@ class DisplayPage(Adw.PreferencesPage):
                      "gives more room but softens them")
         options = ["1", "1.25", "1.5", "1.75", "2", "2.5", "3"]
         scale.set_model(Gtk.StringList.new(options))
-        cur = f"{o.get('scale', 1):g}"
-        scale.set_selected(options.index(cur) if cur in options else 0)
+        scur = f"{o.get('scale', 1):g}"
+        scale.set_selected(options.index(scur) if scur in options else 0)
         scale.connect("notify::selected", self._on_scale, name, options)
         g.add(scale)
 
@@ -179,16 +304,84 @@ class DisplayPage(Adw.PreferencesPage):
         transform.set_selected(tvals.index(tcur) if tcur in tvals else 0)
         transform.connect("notify::selected", self._on_transform, name, tvals)
         g.add(transform)
+
+        others = [x for x in outs
+                  if x.get("name") != name and x.get("active")]
+        if others:
+            labels = ["—"]
+            specs: list[tuple | None] = [None]
+            for other in others:
+                for word, side in (("Right of", "right"), ("Left of", "left"),
+                                   ("Above", "above"), ("Below", "below")):
+                    labels.append(f"{word} {other['name']}")
+                    specs.append((other, side))
+            place = Adw.ComboRow(title="Position",
+                                 subtitle="Snap this screen against another")
+            place.set_model(Gtk.StringList.new(labels))
+            place.set_selected(0)
+            place.connect("notify::selected", self._on_place, name, specs, o)
+            g.add(place)
         return g
 
+    def _on_enabled(self, row, _p, name, active_count):
+        if self._reverting:
+            return
+        want = row.get_active()
+        if not want and active_count <= 1:
+            toast(self, "Can't disable the only active output")
+            self._reverting = True
+            row.set_active(True)
+            self._reverting = False
+            return
+        okd, out = b.set_output_enabled(name, want)
+        toast(self, f"{name} {'enabled' if want else 'disabled'}"
+              if okd else f"Could not change output: {out}")
+        GLib.idle_add(self._reload)
+
+    def _on_mode(self, row, _p, name, modes):
+        s = modes[row.get_selected()]
+        res, rate = s.split("@")
+        w, h = res.split("x")
+        okd, out = b.set_output_mode(name, int(w), int(h),
+                                     int(rate.rstrip("Hz")))
+        toast(self, f"{name} → {s}" if okd else f"Could not set mode: {out}")
+        if okd:
+            GLib.idle_add(self._reload)
+
     def _on_scale(self, row, _p, name, options):
-        okd, out = b.set_output_scale(name, float(options[row.get_selected()]))
-        toast(self, f"{name} scale {options[row.get_selected()]}"
-                    if okd else f"Could not set scale: {out}")
+        val = options[row.get_selected()]
+        okd, out = b.set_output_scale(name, float(val))
+        toast(self, f"{name} scale {val}"
+              if okd else f"Could not set scale: {out}")
+        if okd:
+            GLib.idle_add(self._reload)
 
     def _on_transform(self, row, _p, name, tvals):
         okd, out = b.set_output_transform(name, tvals[row.get_selected()])
         toast(self, f"{name} rotated" if okd else f"Could not rotate: {out}")
+        if okd:
+            GLib.idle_add(self._reload)
+
+    def _on_place(self, row, _p, name, specs, o):
+        spec = specs[row.get_selected()]
+        if spec is None:
+            return
+        other, side = spec
+        orect, trect = other.get("rect", {}), o.get("rect", {})
+        ox, oy = orect.get("x", 0), orect.get("y", 0)
+        ow, oh = orect.get("width", 0), orect.get("height", 0)
+        tw, th = trect.get("width", 0), trect.get("height", 0)
+        x, y = {
+            "right": (ox + ow, oy),
+            "left": (ox - tw, oy),
+            "above": (ox, oy - th),
+            "below": (ox, oy + oh),
+        }[side]
+        okd, out = b.set_output_position(name, x, y)
+        toast(self, f"{name} placed {side} of {other['name']}"
+              if okd else f"Could not move: {out}")
+        if okd:
+            GLib.idle_add(self._reload)
 
 
 # ---------------------------------------------------------------- Input
@@ -369,26 +562,459 @@ class SystemPage(Adw.PreferencesPage):
             g.add(row)
 
 
+# ---------------------------------------------------------------- Network
+def _wifi_icon(signal: int) -> str:
+    tier = ("excellent" if signal >= 80 else "good" if signal >= 55
+            else "ok" if signal >= 30 else "weak")
+    return f"network-wireless-signal-{tier}-symbolic"
+
+
+class NetworkPage(BusyPage):
+    """Wi-Fi via nmcli.
+
+    scripts/connect-wifi.sh is the rofi equivalent bound to the bar; it can't be
+    reused as a library (it's a rofi UI), so the nmcli calls are reimplemented
+    here through backend.run() like the rest of this app. Both poke waybar the
+    same way (RTMIN+8) after a state change.
+
+    Every nmcli read is gathered by backend.wifi_state() on a worker thread —
+    D-Bus can stall — and the page re-renders from that dict after each action
+    rather than tracking widget state.
+    """
+
+    def __init__(self):
+        super().__init__(title="Network", icon_name="network-wireless-symbolic")
+        self._init_groups()
+        self._known: set[str] = set()
+        self._placeholder("Wi-Fi")
+        GLib.idle_add(self._first_load)
+
+    def _first_load(self):
+        # Show the cached scan immediately, then refresh it from a live rescan.
+        self.run_bg(None, None, b.wifi_state, None, then=self._render_then_rescan)
+        return False
+
+    def _render_then_rescan(self, state):
+        self._render(state)
+        if state.get("ok") and state["radio"]:
+            self.run_bg(None, None, self._scan_state, None, then=self._render)
+
+    @staticmethod
+    def _scan_state():
+        b.wifi_rescan()  # no-op / quick error when the radio is off
+        return b.wifi_state()
+
+    def _render(self, state):
+        self._clear_groups()
+        if not state.get("ok"):
+            g = Adw.PreferencesGroup(title="Wi-Fi")
+            g.add(Adw.ActionRow(title="nmcli is not installed",
+                                subtitle="Install NetworkManager"))
+            self._add_group(g)
+            return
+
+        radio_on = state["radio"]
+        self._known = state["known"]
+
+        top = Adw.PreferencesGroup(title="Wi-Fi")
+        sw = Adw.SwitchRow(title="Enable Wi-Fi", active=radio_on)
+        sw.connect("notify::active", self._on_radio)
+        top.add(sw)
+        self._add_group(top)
+
+        active = state["active"]
+        cur = Adw.PreferencesGroup(title="Current connection")
+        if active:
+            row = Adw.ActionRow(title=active["name"],
+                                subtitle=f"on {active['device']}")
+            btn = Gtk.Button(label="Disconnect", valign=Gtk.Align.CENTER)
+            btn.add_css_class("destructive-action")
+            btn.connect("clicked", self._on_disconnect, active["name"])
+            row.add_suffix(btn)
+            cur.add(row)
+        else:
+            cur.add(Adw.ActionRow(
+                title="Not connected",
+                subtitle="Wi-Fi is off" if not radio_on
+                else "No active Wi-Fi connection"))
+        self._add_group(cur)
+
+        if not radio_on:
+            return
+
+        nets = Adw.PreferencesGroup(title="Networks")
+        refresh = Gtk.Button(label="Rescan", valign=Gtk.Align.CENTER)
+        refresh.add_css_class("flat")
+        refresh.connect("clicked", self._on_refresh)
+        nets.set_header_suffix(refresh)
+        found = state["networks"]
+        if not found:
+            nets.add(Adw.ActionRow(title="No networks found"))
+        for n in found:
+            nets.add(self._net_row(n))
+        self._add_group(nets)
+
+    def _net_row(self, n):
+        sub = f"{n['signal']}%   ·   " + (n["security"] if n["secured"] else "open")
+        row = Adw.ActionRow(title=n["ssid"], subtitle=sub)
+        row.add_prefix(Gtk.Image.new_from_icon_name(_wifi_icon(n["signal"])))
+        if n["secured"]:
+            lock = Gtk.Image.new_from_icon_name("changes-prevent-symbolic")
+            lock.add_css_class("dim-label")
+            row.add_suffix(lock)
+        if n["active"]:
+            row.add_suffix(Gtk.Image.new_from_icon_name("emblem-ok-symbolic"))
+        else:
+            btn = Gtk.Button(label="Connect", valign=Gtk.Align.CENTER)
+            btn.connect("clicked", self._on_connect, n)
+            row.add_suffix(btn)
+        return row
+
+    # Each action does its nmcli call, pokes waybar, then returns fresh state so
+    # the page re-renders from one worker round-trip.
+    def _run_action(self, widget, busy_label, act, ok_msg, err_prefix):
+        def work():
+            okd, out = act()
+            if okd:
+                b.refresh_waybar_network()
+            return okd, out, b.wifi_state()
+
+        self.run_bg(widget, busy_label, work,
+                    lambda okd, out, _st: (ok_msg if okd
+                                           else f"{err_prefix}: {out}"),
+                    then=lambda r: self._render(r[2]))
+
+    def _on_radio(self, row, _p):
+        want = row.get_active()
+
+        def act():
+            okd, out = b.set_wifi_radio(want)
+            if okd and want:
+                b.wifi_rescan()  # fill the list before the re-render
+            return okd, out
+
+        self._run_action(row, None, act, None, "Could not toggle Wi-Fi")
+
+    def _on_refresh(self, btn):
+        self.run_bg(btn, "Scanning…", self._scan_state, None,
+                    then=self._render)
+
+    def _on_disconnect(self, btn, name):
+        self._run_action(btn, None, lambda: b.wifi_disconnect(name),
+                         "Disconnected", "Could not disconnect")
+
+    def _on_connect(self, btn, n):
+        if n["secured"] and n["ssid"] not in self._known:
+            self._ask_password(n)
+        else:
+            self._connect(btn, n, None)
+
+    def _connect(self, widget, n, password):
+        known = n["ssid"] in self._known
+        self._run_action(
+            widget, "Connecting…",
+            lambda: b.wifi_connect(n["ssid"], known, password),
+            f"Connected to {n['ssid']}", "Could not connect")
+
+    def _ask_password(self, n):
+        dlg = Adw.AlertDialog(heading=f"Connect to {n['ssid']}",
+                              body="This network is password-protected.")
+        entry = Adw.PasswordEntryRow(title="Password")
+        entry.set_show_apply_button(False)
+        grp = Adw.PreferencesGroup()
+        grp.add(entry)
+        dlg.set_extra_child(grp)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("connect", "Connect")
+        dlg.set_response_appearance("connect", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_default_response("connect")
+        dlg.set_close_response("cancel")
+
+        def on_resp(_d, resp):
+            if resp != "connect":
+                return
+            if not entry.get_text():
+                toast(self, "No password entered")
+                return
+            toast(self, f"Connecting to {n['ssid']}…")
+            self._connect(None, n, entry.get_text())
+
+        dlg.connect("response", on_resp)
+        dlg.present(self.get_root())
+
+
+# ---------------------------------------------------------------- Bluetooth
+class BluetoothPage(BusyPage):
+    """Bluetooth via bluetoothctl — same tool as scripts/toggle-bluetooth.sh.
+
+    The first state read is deferred onto a worker thread: when
+    bluetooth.service is stopped, bluetoothctl blocks on D-Bus activation, and
+    that must not freeze the window at startup. Every action re-reads state.
+    """
+
+    def __init__(self):
+        super().__init__(title="Bluetooth", icon_name="network-bluetooth-symbolic")
+        self._init_groups()
+        self._placeholder("Bluetooth")
+        GLib.idle_add(self._refresh)
+
+    def _refresh(self, _result=None):
+        self.run_bg(None, None, b.bt_state, None, then=self._render)
+        return False
+
+    def _render(self, state):
+        self._clear_groups()
+        if not state.get("ok"):
+            g = Adw.PreferencesGroup(title="Bluetooth")
+            g.add(Adw.ActionRow(title="Unavailable",
+                                subtitle=state.get("reason", "")))
+            self._add_group(g)
+            return
+
+        top = Adw.PreferencesGroup(title="Bluetooth")
+        sw = Adw.SwitchRow(title="Enable Bluetooth", active=state["powered"])
+        sw.connect("notify::active", self._on_power)
+        top.add(sw)
+        self._add_group(top)
+        if not state["powered"]:
+            return
+
+        paired = [d for d in state["devices"] if d["paired"]]
+        other = [d for d in state["devices"] if not d["paired"]]
+
+        pg = Adw.PreferencesGroup(title="Paired devices")
+        scan = Gtk.Button(label="Scan", valign=Gtk.Align.CENTER)
+        scan.add_css_class("flat")
+        scan.connect("clicked", self._on_scan)
+        pg.set_header_suffix(scan)
+        if not paired:
+            pg.add(Adw.ActionRow(title="No paired devices"))
+        for d in paired:
+            pg.add(self._device_row(d, paired=True))
+        self._add_group(pg)
+
+        if other:
+            og = Adw.PreferencesGroup(title="Available devices")
+            for d in other:
+                og.add(self._device_row(d, paired=False))
+            self._add_group(og)
+
+    def _device_row(self, d, paired):
+        row = Adw.ActionRow(title=d["name"], subtitle=d["mac"])
+        row.add_prefix(Gtk.Image.new_from_icon_name("network-bluetooth-symbolic"))
+        if not paired:
+            self._suffix_button(row, "Pair", b.bt_pair, d, "paired")
+            return row
+        if d["connected"]:
+            row.add_suffix(Gtk.Image.new_from_icon_name("emblem-ok-symbolic"))
+            self._suffix_button(row, "Disconnect", b.bt_disconnect, d,
+                                "disconnected")
+        else:
+            self._suffix_button(row, "Connect", b.bt_connect, d, "connected")
+        forget = Gtk.Button(icon_name="user-trash-symbolic",
+                            valign=Gtk.Align.CENTER, tooltip_text="Forget")
+        forget.add_css_class("flat")
+        forget.connect("clicked", self._act, b.bt_forget, d, "forgotten")
+        row.add_suffix(forget)
+        return row
+
+    def _suffix_button(self, row, label, fn, d, past):
+        btn = Gtk.Button(label=label, valign=Gtk.Align.CENTER)
+        btn.connect("clicked", self._act, fn, d, past)
+        row.add_suffix(btn)
+
+    def _act(self, widget, fn, d, past):
+        self.run_bg(widget, "…", lambda: fn(d["mac"]),
+                    lambda okd, out: f"{d['name']}: {past}" if okd
+                    else f"{d['name']}: {out}", then=self._refresh)
+
+    def _on_power(self, row, _p):
+        want = row.get_active()
+        self.run_bg(row, None, lambda: b.bt_set_power(want),
+                    lambda okd, out: None if okd
+                    else f"Could not switch Bluetooth: {out}", then=self._refresh)
+
+    def _on_scan(self, btn):
+        self.run_bg(btn, "Scanning…", lambda: b.bt_scan(12),
+                    lambda okd, out: "Scan complete" if okd
+                    else f"Scan failed: {out}", then=self._refresh)
+
+
+# ---------------------------------------------------------------- Audio
+class AudioPage(BusyPage):
+    """Output/input devices via wpctl — same tool as scripts/volume.sh.
+
+    `wpctl status` is read on a worker thread: PipeWire is always running but
+    not always answering (a portal or wireplumber restart can stall it), and a
+    frozen Settings window is the failure BusyPage exists to avoid. Volume
+    changes are coalesced — a held +/- fires notify::value per step.
+    """
+
+    def __init__(self):
+        super().__init__(title="Audio", icon_name="audio-speakers-symbolic")
+        self._init_groups()
+        self._radio: dict[str, Gtk.CheckButton] = {}
+        self._vol_timer: dict[int, int] = {}
+        self._vol_want: dict[int, float] = {}
+        self._placeholder("Audio")
+        GLib.idle_add(self._refresh)
+
+    def _refresh(self, _result=None):
+        self.run_bg(None, None, b.audio_nodes, None, then=self._render)
+        return False
+
+    def _render(self, data):
+        self._clear_groups()
+        self._radio = {}
+        if not b.has("wpctl"):
+            g = Adw.PreferencesGroup(title="Audio")
+            g.add(Adw.ActionRow(title="wpctl is not installed",
+                                subtitle="Install wireplumber"))
+            self._add_group(g)
+            return
+        self._add_group(self._section("Output devices", data["sinks"], "sink"))
+        self._add_group(self._section("Input devices", data["sources"], "source"))
+
+    def _section(self, title, nodes, kind):
+        g = Adw.PreferencesGroup(title=title)
+        if not nodes:
+            g.add(Adw.ActionRow(title="None found"))
+            return g
+        for nd in nodes:
+            g.add(self._device_row(nd, kind))
+        return g
+
+    def _device_row(self, nd, kind):
+        exp = Adw.ExpanderRow(title=nd["name"],
+                              subtitle="Default" if nd["default"] else None)
+
+        pick = Gtk.CheckButton(active=nd["default"], valign=Gtk.Align.CENTER,
+                               tooltip_text="Use as default")
+        if kind in self._radio:
+            pick.set_group(self._radio[kind])
+        else:
+            self._radio[kind] = pick
+        pick.connect("toggled", self._on_default, nd["id"])
+        exp.add_prefix(pick)
+
+        vol = Adw.SpinRow.new_with_range(0, 100, 5)
+        vol.set_title("Volume")
+        vol.set_value(round((nd["volume"] or 0) * 100))
+        vol.connect("notify::value", self._on_volume, nd["id"])
+        exp.add_row(vol)
+
+        mute = Adw.SwitchRow(title="Muted", active=nd["muted"])
+        mute.connect("notify::active", self._on_mute, nd["id"])
+        exp.add_row(mute)
+        return exp
+
+    def _on_default(self, check, node_id):
+        if not check.get_active():
+            return
+
+        def work():
+            okd, out = b.set_default_node(node_id)
+            return okd, out, b.audio_nodes()
+
+        self.run_bg(check, None, work,
+                    lambda okd, out, _d: (None if okd
+                                          else f"Could not set default: {out}"),
+                    then=lambda r: self._render(r[2]))
+
+    def _on_volume(self, row, _p, node_id):
+        # Coalesce the burst from a held +/- into one wpctl call.
+        self._vol_want[node_id] = row.get_value() / 100
+        if node_id in self._vol_timer:
+            return
+        self._vol_timer[node_id] = GLib.timeout_add(250, self._flush_volume,
+                                                    node_id)
+
+    def _flush_volume(self, node_id):
+        self._vol_timer.pop(node_id, None)
+        frac = self._vol_want.pop(node_id, None)
+        if frac is None:
+            return False
+        self.run_bg(None, None, lambda: b.set_node_volume(node_id, frac),
+                    lambda okd, out: (None if okd
+                                      else f"Could not set volume: {out}"))
+        return False
+
+    def _on_mute(self, row, _p, node_id):
+        want = row.get_active()
+        self.run_bg(None, None, lambda: b.set_node_mute(node_id, want),
+                    lambda okd, out: (None if okd
+                                      else f"Could not change mute: {out}"))
+
+
 # ---------------------------------------------------------------- window
+# Pages in sidebar order. The one place a page is registered — the sidebar
+# list and the ViewStack are both built from this tuple.
+PAGES = (WallpaperPage, NetworkPage, BluetoothPage, AudioPage, DisplayPage,
+         InputPage, KeyboardPage, PowerPage, SystemPage)
+
+
 class Window(Adw.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="Settings",
                          default_width=940, default_height=720)
         self.toaster = Adw.ToastOverlay()
-        view = Adw.ViewStack()
-        for page in (WallpaperPage(), DisplayPage(), InputPage(),
-                     KeyboardPage(), PowerPage(), SystemPage()):
-            view.add_titled_with_icon(page, page.get_title(),
-                                      page.get_title(), page.get_icon_name())
 
-        switcher = Adw.ViewSwitcher(stack=view,
-                                    policy=Adw.ViewSwitcherPolicy.WIDE)
-        header = Adw.HeaderBar(title_widget=switcher)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        box.append(header)
-        box.append(view)
+        view = Adw.ViewStack()
         view.set_vexpand(True)
-        self.toaster.set_child(box)
+        sidebar = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
+        sidebar.add_css_class("navigation-sidebar")
+
+        for cls in PAGES:
+            page = cls()
+            view.add_titled(page, page.get_title(), page.get_title())
+            row = Adw.ActionRow(title=page.get_title())
+            row.add_prefix(Gtk.Image.new_from_icon_name(page.get_icon_name()))
+            row.page = page
+            sidebar.append(row)
+
+        split = Adw.OverlaySplitView(min_sidebar_width=200,
+                                     max_sidebar_width=240)
+
+        title = Adw.WindowTitle(title="Settings")
+        toggle = Gtk.ToggleButton(icon_name="sidebar-show-symbolic", active=True,
+                                  tooltip_text="Toggle sidebar")
+        toggle.bind_property("active", split, "show-sidebar",
+                             GObject.BindingFlags.BIDIRECTIONAL
+                             | GObject.BindingFlags.SYNC_CREATE)
+        content_header = Adw.HeaderBar(show_start_title_buttons=False,
+                                       title_widget=title)
+        content_header.pack_start(toggle)
+        content_view = Adw.ToolbarView()
+        content_view.add_top_bar(content_header)
+        content_view.set_content(view)
+        split.set_content(content_view)
+
+        sidebar_header = Adw.HeaderBar(show_end_title_buttons=False,
+                                       title_widget=Adw.WindowTitle(title="Settings"))
+        scroller = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER,
+                                      child=sidebar)
+        sidebar_view = Adw.ToolbarView()
+        sidebar_view.add_top_bar(sidebar_header)
+        sidebar_view.set_content(scroller)
+        split.set_sidebar(sidebar_view)
+
+        def on_select(_lb, row):
+            if row is None:
+                return
+            view.set_visible_child(row.page)
+            title.set_title(row.page.get_title())
+            if split.get_collapsed():
+                split.set_show_sidebar(False)
+
+        sidebar.connect("row-selected", on_select)
+        sidebar.select_row(sidebar.get_row_at_index(0))
+
+        bp = Adw.Breakpoint.new(
+            Adw.BreakpointCondition.parse("max-width: 720px"))
+        bp.add_setter(split, "collapsed", True)
+        self.add_breakpoint(bp)
+
+        self.toaster.set_child(split)
         self.set_content(self.toaster)
 
 
