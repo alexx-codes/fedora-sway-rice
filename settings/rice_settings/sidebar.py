@@ -23,6 +23,7 @@ _TILE_PX = 28           # logical size of the coloured rounded square
 _BIG_GLYPH_PX = 28      # same, for the large tile in page header cards
 _BIG_TILE_PX = 46
 _texture_cache: dict[tuple[str, int], Gdk.Texture | None] = {}
+_pixbuf_cache: dict[tuple[str, int], GdkPixbuf.Pixbuf] = {}   # filled by preload()
 
 
 @dataclass(frozen=True)
@@ -33,13 +34,33 @@ class Entry:
     keywords: str = ""   # extra words the search matches (e.g. "ssid password")
 
 
+def preload() -> None:
+    """Decode every sidebar glyph on a background thread, starting NOW.
+
+    Loading the cached PNGs costs about 3 ms each on the main thread (17 tiles =
+    about 50 ms of startup). The decoding is plain C work with no GTK or display
+    needed, so it can overlap with GTK's own initialisation instead of queueing
+    behind it. _glyph() uses what is ready and loads the rest itself."""
+    import threading
+
+    def work():
+        for svg in sorted(ICON_DIR.glob("*.svg")):
+            try:
+                _pixbuf_cache[(svg.stem, _GLYPH_PX)] = _glyph_pixbuf(svg, _GLYPH_PX)
+            except (GLib.Error, OSError):
+                continue
+
+    threading.Thread(target=work, daemon=True, name="glyph-preload").start()
+
+
 def _glyph(name: str, size: int = _GLYPH_PX) -> Gdk.Texture | None:
     """Load icons/<name>.svg at 2x so it stays sharp on HiDPI; cached."""
     key = (name, size)
     if key not in _texture_cache:
         path = ICON_DIR / f"{name}.svg"
         try:
-            _texture_cache[key] = Gdk.Texture.new_for_pixbuf(_glyph_pixbuf(path, size))
+            pb = _pixbuf_cache.pop(key, None) or _glyph_pixbuf(path, size)
+            _texture_cache[key] = Gdk.Texture.new_for_pixbuf(pb)
         except (GLib.Error, OSError):
             _texture_cache[key] = None  # missing icon: tile shows without a glyph
     return _texture_cache[key]

@@ -3,18 +3,22 @@
 # handle DPMS off cleanly. Media players inhibit idle via the standard
 # org.freedesktop.ScreenSaver interface (-w waits for the lock to be up
 # before sleep continues, so the lock screen is never racing suspend).
+#
+# The locker is hyprlock, via scripts/lock.sh. hyprlock has no daemonize flag,
+# so before-sleep uses `lock.sh --pre-sleep` (start it, wait for it to grab the
+# screen, return) rather than a foreground call that would stall the suspend.
 [Unit]
 Description=swayidle idle/lock/suspend manager
 PartOf=graphical-session.target
 After=graphical-session.target
+OnFailure=notify-failure@%n.service
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/swayidle -w \
-    timeout 600 'swaylock -f' \
-    timeout 900 'swaymsg "output * power off"' \
-    resume 'swaymsg "output * power on"' \
-    before-sleep 'swaylock -f'
+# The command line (lock after 10 min, screen off after 15) now lives in
+# swayidle-run.sh, which reads ~/.config/rice/idle.conf so the Settings app can
+# change the timers. With no idle.conf the behaviour is identical to before.
+ExecStart=%h/.config/rice/scripts/swayidle-run.sh
 Restart=on-failure
 RestartSec=1
 

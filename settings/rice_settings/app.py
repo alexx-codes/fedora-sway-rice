@@ -39,13 +39,16 @@ from . import backend_defaults as bdef  # noqa: E402
 from . import backend_health as bh  # noqa: E402
 from . import backend_keyboard as kb  # noqa: E402
 from . import backend_security as bs  # noqa: E402
+from . import backend_startup as bst  # noqa: E402
 from . import backend_updates as bu  # noqa: E402
 from . import profiling  # noqa: E402
 from . import theme  # noqa: E402
-from .sidebar import Entry, Sidebar  # noqa: E402
+from .sidebar import Entry, Sidebar, preload  # noqa: E402
 from .widgets import RowSync, header_card, set_card_status  # noqa: E402
 
 APP_ID = "dev.rice.Settings"
+
+preload()   # decode the sidebar glyphs on a background thread while GTK starts
 
 
 def toast(page: Adw.PreferencesPage, text: str) -> None:
@@ -1754,6 +1757,178 @@ class DefaultsPage(Adw.PreferencesPage):
               else f"Could not change {label}: {out}")
 
 
+# ---------------------------------------------------------------- Startup
+class ServiceRow(Adw.ActionRow):
+    """One of the rice's own services: state, log button, Restart/Start, and a
+    'start at login' switch. Created once and updated in place by RowSync."""
+
+    def __init__(self, on_action, on_enable):
+        super().__init__(use_markup=False)
+        self.data: dict | None = None
+        self.set_subtitle_lines(2)
+        self._icon = Gtk.Image()
+        self.add_prefix(self._icon)
+        logs = Gtk.Button(icon_name="utilities-terminal-symbolic", valign=Gtk.Align.CENTER,
+                          tooltip_text="Follow this service's log in a terminal")
+        logs.add_css_class("flat")
+        logs.connect("clicked", lambda _b: bst.open_logs_terminal(self.data["unit"]))
+        self._main = Gtk.Button(valign=Gtk.Align.CENTER)
+        self._main.connect("clicked", lambda btn: on_action(btn, self.data))
+        self._switch = Gtk.Switch(valign=Gtk.Align.CENTER, tooltip_text="Start at login")
+        self._switch_id = self._switch.connect(
+            "notify::active", lambda sw, _p: on_enable(sw, self.data, sw.get_active()))
+        for w in (logs, self._main, self._switch):
+            self.add_suffix(w)
+
+    @property
+    def sort_key(self):
+        return (not self.data["failed"], self.data["name"])
+
+    def update(self, r: dict) -> None:
+        self.data = r
+        self.set_title(r["name"])
+        state = ("Failed" if r["failed"] else "Running" if r["running"] else "Stopped")
+        extra = f"  ·  restarted {r['restarts']}×" if r["restarts"] else ""
+        self.set_subtitle(f"{state}{extra}\n{r['description']}")
+        self._icon.set_from_icon_name("emblem-ok-symbolic" if r["running"]
+                                      else "dialog-warning-symbolic")
+        self._main.set_label("Restart" if r["running"] else "Start")
+        self._switch.handler_block(self._switch_id)
+        self._switch.set_active(r["enabled"])
+        self._switch.handler_unblock(self._switch_id)
+
+
+class StartupPage(BusyPage):
+    """Idle/lock timers and the rice's startup services.
+
+    Idle timers are saved to ~/.config/rice/idle.conf (atomic) and ONLY swayidle is
+    restarted. Services shown are the rice's own (whitelist in backend_startup);
+    stopping or disabling the password-prompt agent or the screen locker asks for
+    confirmation first. The list refreshes every 5 s while this page is visible and
+    never while another action is running."""
+
+    def __init__(self):
+        super().__init__(title="Startup", icon_name="system-run-symbolic")
+        self._header = header_card("startup", "Startup", "Checking…")
+        self.add(self._header)
+
+        idle = bst.read_idle()
+        group = Adw.PreferencesGroup(
+            title="Idle and lock",
+            description="0 means never. The screen still locks when the laptop goes to "
+                        "sleep, whatever you choose here.")
+        self._lock = Adw.SpinRow.new_with_range(0, 240, 1)
+        self._lock.set_title("Lock the screen after (minutes)")
+        self._lock.set_value(idle["lock"])
+        self._off = Adw.SpinRow.new_with_range(0, 240, 1)
+        self._off.set_title("Turn the screen off after (minutes)")
+        self._off.set_value(idle["off"])
+        self._idle_msg = Adw.ActionRow(use_markup=False)
+        self._idle_msg.set_visible(False)
+        for row in (self._lock, self._off):
+            row.connect("notify::value", self._on_idle_changed)   # AFTER set_value
+            group.add(row)
+        group.add(self._idle_msg)
+        self.add(group)
+        self._idle_id = None
+
+        self._sync = RowSync(lambda _r: ServiceRow(self._on_action, self._on_enable))
+        services = Adw.PreferencesGroup(
+            title="Services",
+            description="The programs that start with your desktop. Use the switch to "
+                        "choose whether one starts at login.")
+        services.add(self._sync.listbox)
+        self.add(services)
+
+        self._timer = None
+        self.connect("map", self._on_map)
+        self.connect("unmap", self._on_unmap)
+
+    # ---- refresh ----------------------------------------------------------
+    def _on_map(self, _w):
+        self._refresh()
+        if self._timer is None:
+            self._timer = GLib.timeout_add_seconds(5, self._tick)
+
+    def _on_unmap(self, _w):
+        if self._timer is not None:
+            GLib.source_remove(self._timer)
+            self._timer = None
+
+    def _tick(self):
+        if not self._bg_busy:
+            self._refresh()
+        return True
+
+    def _refresh(self):
+        self.run_bg(None, None, bst.unit_states, None, then=self._update)
+
+    def _update(self, rows):
+        self._sync.sync(rows, key=lambda r: r["unit"])
+        running = sum(r["running"] for r in rows)
+        failed = sum(r["failed"] for r in rows)
+        set_card_status(self._header,
+                        f"{running} of {len(rows)} services running"
+                        + (f"  ·  {failed} failed" if failed else ""))
+
+    # ---- service actions --------------------------------------------------
+    def _on_action(self, btn, r):
+        action = "restart" if r["running"] else "start"
+        self.run_bg(btn, "…", lambda: bst.unit_action(r["unit"], action),
+                    lambda okd, out: f"{r['name']}: {action}ed" if okd
+                    else f"{r['name']}: {out}", then=lambda _r: self._refresh())
+
+    def _on_enable(self, switch, r, want):
+        action = "enable" if want else "disable"
+        warning = bst.needs_confirmation(r["unit"], action)
+        if warning:
+            self._confirm(switch, r, action, warning)
+        else:
+            self._do_enable(switch, r, action)
+
+    def _do_enable(self, switch, r, action):
+        self.run_bg(switch, None, lambda: bst.unit_action(r["unit"], action),
+                    lambda okd, out: None if okd else f"{r['name']}: {out}",
+                    then=lambda _r: self._refresh())
+
+    def _confirm(self, switch, r, action, warning):
+        dlg = Adw.AlertDialog(heading=f"{action.capitalize()} {r['name']}?", body=warning)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("go", f"{action.capitalize()} anyway")
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.set_close_response("cancel")
+
+        def on_resp(_d, resp):
+            if resp == "go":
+                self._do_enable(switch, r, action)
+            else:
+                self._refresh()          # snap the switch back to the real state
+
+        dlg.connect("response", on_resp)
+        dlg.present(self.get_root())
+
+    # ---- idle timers ------------------------------------------------------
+    def _on_idle_changed(self, *_a):
+        lock, off = int(self._lock.get_value()), int(self._off.get_value())
+        ok, msg = bst.validate_idle(lock, off)
+        self._idle_msg.set_visible(not ok)
+        if not ok:
+            self._idle_msg.set_title(msg)
+            self._idle_msg.add_css_class("error")
+            return
+        if self._idle_id is not None:
+            GLib.source_remove(self._idle_id)
+        self._idle_id = GLib.timeout_add(900, self._save_idle, lock, off)   # wait for typing to stop
+
+    def _save_idle(self, lock, off):
+        self._idle_id = None
+        self.run_bg(None, None, lambda: bst.apply_idle(lock, off),
+                    lambda okd, out: f"Idle timers saved: lock {lock or 'never'}, screen off "
+                                     f"{off or 'never'}" if okd else f"Not saved: {out}",
+                    then=lambda _r: self._refresh())
+        return False
+
+
 # ---------------------------------------------------------------- Appearance
 class AppearancePage(Adw.PreferencesPage):
     """Live dials for the window's glass look.
@@ -1874,6 +2049,7 @@ PAGE_META = (
     (SecurityPage, Entry("Security", "security", 3, "protection checklist encryption secure boot selinux")),
     (FirewallPage, Entry("Firewall", "firewall", 3, "ports listening network exposed services open")),
     (UpdatesPage, Entry("Updates", "updates", 4, "software packages upgrade security patches dnf flatpak")),
+    (StartupPage, Entry("Startup", "startup", 4, "services login autostart idle lock screen timeout sleep")),
     (HealthPage, Entry("Health", "health", 4, "problems errors failed services duplicate processes logs")),
     (SystemPage, Entry("System", "system", 4, "about info hardware kernel memory")),
 )
