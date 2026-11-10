@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from pathlib import Path
 
 # Renderer choice, with the evidence (settings/PROFILE.md, tools/scroll-bench.py):
@@ -32,6 +33,7 @@ gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Adw, Gdk, GdkPixbuf, GLib, GObject, Gtk  # noqa: E402
 
 from . import backend as b  # noqa: E402
+from . import backend_health as bh  # noqa: E402
 from . import profiling  # noqa: E402
 from . import theme  # noqa: E402
 from .sidebar import Entry, Sidebar  # noqa: E402
@@ -1161,6 +1163,149 @@ class AudioPage(BusyPage):
                                       else f"Could not change mute: {out}"))
 
 
+# ---------------------------------------------------------------- Health
+class IssueRow(Adw.ActionRow):
+    """A problem found by the health checks, with an optional one-click fix."""
+
+    _LABELS = {"restart": "Restart", "stop_stray": "Stop extra copy"}
+
+    def __init__(self, on_action):
+        super().__init__(use_markup=False)
+        self.data: dict | None = None
+        self.add_prefix(Gtk.Image.new_from_icon_name("dialog-warning-symbolic"))
+        self._button = Gtk.Button(valign=Gtk.Align.CENTER)
+        self._button.connect("clicked", lambda btn: on_action(btn, self.data))
+        self.add_suffix(self._button)
+
+    @property
+    def sort_key(self):
+        return (self.data["kind"], self.data["title"])
+
+    def update(self, item: dict) -> None:
+        self.data = item
+        self.set_title(item["title"])
+        self.set_subtitle(item["subtitle"])
+        action = item["action"]
+        self._button.set_visible(action is not None)
+        if action is not None:
+            self._button.set_label(self._LABELS[action[0]])
+
+
+class ErrorRow(Adw.ActionRow):
+    """One source of logged errors this boot: how many, the latest message, a hint."""
+
+    def __init__(self):
+        super().__init__(use_markup=False)
+        self.data: dict | None = None
+        self.set_subtitle_lines(3)
+
+    @property
+    def sort_key(self):
+        return (self.data["benign"], -self.data["count"], self.data["source"])
+
+    def update(self, e: dict) -> None:
+        self.data = e
+        self.set_title(f"{e['source']}  ×{e['count']}")
+        msg = e["message"] if len(e["message"]) <= 160 else e["message"][:157] + "…"
+        self.set_subtitle(f"{msg}\n{e['hint']}" if e["hint"] else msg)
+        self.set_opacity(0.6 if e["benign"] else 1.0)
+
+
+class HealthPage(BusyPage):
+    """What is broken or running twice, and what keeps erroring in the logs.
+
+    Answers the question that started this project: "find any processes running
+    into errors or running twice". All checks run on a worker thread (journalctl
+    takes a moment); the only actions are restarting one of the rice's own
+    services and stopping a sway-started duplicate, both whitelisted and
+    re-verified in backend_health before anything is touched.
+    """
+
+    def __init__(self):
+        super().__init__(title="Health", icon_name="emblem-system-symbolic")
+        self._header = header_card("health", "Health", "Checking…")
+        self.add(self._header)
+
+        status = Adw.PreferencesGroup()
+        self._status_row = Adw.ActionRow(title="Last check", use_markup=False)
+        self._check = Gtk.Button(label="Check again", valign=Gtk.Align.CENTER)
+        self._check.connect("clicked", lambda _b: self._run_checks(self._check))
+        self._status_row.add_suffix(self._check)
+        status.add(self._status_row)
+        self.add(status)
+
+        self._issues_sync = RowSync(lambda _i: IssueRow(self._on_action))
+        self._issues = Adw.PreferencesGroup(title="Needs attention")
+        self._issues.add(self._issues_sync.listbox)
+        self._issues.set_visible(False)
+        self.add(self._issues)
+
+        self._clear = Adw.PreferencesGroup(title="Checks")
+        for text in ("No failed services", "Nothing running twice"):
+            row = Adw.ActionRow(title=text, use_markup=False)
+            row.add_prefix(Gtk.Image.new_from_icon_name("emblem-ok-symbolic"))
+            self._clear.add(row)
+        self._clear.set_visible(False)
+        self.add(self._clear)
+
+        self._errors_sync = RowSync(lambda _e: ErrorRow())
+        self._errors = Adw.PreferencesGroup(
+            title="Errors logged this boot",
+            description="Grouped by source. Dimmed rows are known to be harmless here.")
+        self._errors.add(self._errors_sync.listbox)
+        self._errors.set_visible(False)
+        self.add(self._errors)
+        GLib.idle_add(self._run_checks, None)
+
+    def _run_checks(self, widget):
+        self.run_bg(widget, "Checking…", bh.collect, None, then=self._update)
+        return False
+
+    def _update(self, report):
+        issues = report["issues"]
+        n = len(issues)
+        set_card_status(self._header,
+                        "Everything looks healthy" if not issues
+                        else f"{n} thing{'s' if n != 1 else ''} need attention")
+        self._status_row.set_subtitle(time.strftime("%H:%M:%S"))
+        self._issues_sync.sync(issues, key=lambda i: i["key"])
+        self._issues.set_visible(bool(issues))
+        self._clear.set_visible(not issues)
+        errors = report["errors"]
+        self._errors_sync.sync(errors, key=lambda e: e["source"])
+        self._errors.set_visible(bool(errors))
+
+    # ---- actions ---------------------------------------------------------
+    def _on_action(self, btn, item):
+        kind, arg = item["action"]
+        if kind == "restart":
+            self.run_bg(btn, "Restarting…", lambda: bh.restart_unit(arg),
+                        lambda okd, out: f"Restarted {arg}" if okd else f"Could not restart {arg}: {out}",
+                        then=lambda _r: self._run_checks(None))
+        elif kind == "stop_stray":
+            self._confirm_stop(btn, arg)
+
+    def _confirm_stop(self, btn, name):
+        dlg = Adw.AlertDialog(
+            heading=f"Stop the extra {name}?",
+            body=f"One copy of {name} was started by sway itself, not by a service. "
+                 f"The copy managed by systemd keeps running; only the extra one is stopped.")
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("stop", "Stop extra copy")
+        dlg.set_response_appearance("stop", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.set_close_response("cancel")
+
+        def on_resp(_d, resp):
+            if resp == "stop":
+                self.run_bg(btn, "Stopping…", lambda: bh.stop_stray(name),
+                            lambda stopped: (f"Stopped extra {name}" if stopped
+                                             else f"Nothing to stop: {name} is already fine"),
+                            then=lambda _r: self._run_checks(None))
+
+        dlg.connect("response", on_resp)
+        dlg.present(self.get_root())
+
+
 # ---------------------------------------------------------------- Appearance
 class AppearancePage(Adw.PreferencesPage):
     """Live dials for the window's glass look.
@@ -1277,6 +1422,7 @@ PAGE_META = (
     (KeyboardPage, Entry("Keyboard", "keyboard", 2, "shortcuts keybindings keys")),
     (InputPage, Entry("Input", "input", 2, "touchpad mouse tap scroll trackpoint")),
     (PowerPage, Entry("Power", "power", 2, "battery profile lid suspend")),
+    (HealthPage, Entry("Health", "health", 3, "problems errors failed services duplicate processes logs")),
     (SystemPage, Entry("System", "system", 3, "about info hardware kernel memory")),
 )
 PAGES = tuple(m[0] for m in PAGE_META)
