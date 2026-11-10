@@ -262,6 +262,13 @@ def build_checks(facts: dict) -> list[dict]:
         + ("…" if len(stale) > 5 else ".") if stale else
         "Everything running matches what is installed.", "Health")
 
+    backup = facts.get("backup")
+    if backup is not None:
+        from . import backend_backup
+        v = backend_backup.assess(backup)
+        add("backup", "Backups", {"backup": "ok", "snapshots": "info", "none": "warn"}[v["level"]],
+            v["headline"] + ". " + v["detail"], "Backups")
+
     return rows
 
 
@@ -278,4 +285,9 @@ def collect() -> dict:
         "fingerprints": fingerprint_count(), "security_updates": sec,
         "ports": ports, "stale": stale_processes(),
     }
+    try:
+        from . import backend_backup
+        facts["backup"] = backend_backup.quick_facts()
+    except Exception:          # a failed look must never break the whole checklist
+        pass
     return {"facts": facts, "checks": build_checks(facts)}

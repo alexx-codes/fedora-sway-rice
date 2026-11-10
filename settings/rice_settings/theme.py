@@ -40,7 +40,7 @@ TILE_COLORS = {
     "sound": "red", "keyboard": "muted", "input": "orange", "power": "green",
     "system": "bg-sel", "appearance": "accent2", "dock": "accent",
     "health": "red", "security": "cyan", "firewall": "orange", "fingerprint": "pink",
-    "updates": "accent", "startup": "muted", "defaults": "yellow", "privacy": "teal", "nightlight": "orange",
+    "updates": "accent", "startup": "muted", "defaults": "yellow", "privacy": "teal", "nightlight": "orange", "backup": "cyan",
 }
 
 _HEX = re.compile(r"^#([0-9a-fA-F]{6})$")

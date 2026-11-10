@@ -183,5 +183,27 @@ class TestChecklist(unittest.TestCase):
         self.assertEqual(statuses(dict(GOOD, ports=loop))["ports"], "ok")
 
 
+class TestBackupRow(unittest.TestCase):
+    def row(self, backup):
+        f = dict(GOOD)
+        if backup is not None:
+            f["backup"] = backup
+        return {r["key"]: r for r in s.build_checks(f)}.get("backup")
+
+    def test_absent_facts_add_no_row(self):
+        self.assertIsNone(self.row(None))
+
+    def test_levels_map_to_statuses(self):
+        none = {"tools": {"snapshot": [], "backup": []}, "timers": [], "snapshot_dirs": []}
+        snaps = {"tools": {"snapshot": ["snapper"], "backup": []}, "timers": ["snapper-timeline.timer"],
+                 "snapshot_dirs": []}
+        full = {"tools": {"snapshot": [], "backup": ["restic"]}, "timers": ["restic-backup.timer"],
+                "snapshot_dirs": []}
+        self.assertEqual(self.row(none)["status"], "warn")
+        self.assertEqual(self.row(snaps)["status"], "info")
+        self.assertEqual(self.row(full)["status"], "ok")
+        self.assertEqual(self.row(none)["go"], "Backups")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

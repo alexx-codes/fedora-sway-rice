@@ -37,6 +37,7 @@ from . import backend as b  # noqa: E402
 from . import backend_battery as bbat  # noqa: E402
 from . import backend_defaults as bdef  # noqa: E402
 from . import backend_fingerprint as bfp  # noqa: E402
+from . import backend_backup as bbk  # noqa: E402
 from . import backend_health as bh  # noqa: E402
 from . import backend_nightlight as bnl  # noqa: E402
 from . import backend_privacy as bpriv  # noqa: E402
@@ -2398,6 +2399,92 @@ class NightLightPage(BusyPage):
                     then=lambda _r: self._load())
 
 
+# ---------------------------------------------------------------- Backups
+class BackupsPage(BusyPage):
+    """What protects your files today: snapshots (same disk) versus backups (another device).
+
+    Read-only: it looks at mounts, free space, installed tools, schedules and attached
+    drives, and shows copyable commands for the next step. It never runs sudo, never
+    creates or deletes a snapshot, and cannot prove a backup succeeded (it says so)."""
+
+    def __init__(self):
+        super().__init__(title="Backups", icon_name="drive-harddisk-symbolic")
+        self._header = header_card("backup", "Backups", "Checking…")
+        self.add(self._header)
+        self._status = Adw.PreferencesGroup(title="Your files today")
+        self._rows: dict[str, Adw.ActionRow] = {}
+        for key, title in (("snap", "Snapshots on this disk"), ("backup", "Backup to another device"),
+                           ("sched", "Schedule"), ("drive", "External drive"), ("space", "Disk space")):
+            row = Adw.ActionRow(title=title, use_markup=False)
+            row.set_subtitle_lines(3)
+            self._status.add(row)
+            self._rows[key] = row
+        self.add(self._status)
+
+        self._steps = Adw.PreferencesGroup(
+            title="Next steps",
+            description="Run these yourself in a terminal; Settings never installs or changes anything here.")
+        self._step_rows: list[Adw.ActionRow] = []
+        self.add(self._steps)
+
+        notes = Adw.PreferencesGroup(title="Snapshots are not backups")
+        for title, sub in (
+            ("Snapshot", "An instant copy kept on the same disk. Good for undoing a mistake or a "
+                         "bad update. Lost if the disk dies, the laptop is lost or stolen, or "
+                         "ransomware reaches the disk."),
+            ("Backup", "A copy on a different device (external drive, another computer, cloud). "
+                       "Only this answers “my laptop is gone”."),
+            ("Your disk is encrypted", "A backup of encrypted data should be encrypted too. "
+                                       "Tools like restic do this for you; keep the passphrase "
+                                       "somewhere other than this laptop."),
+            ("Test it", "Once in a while, restore one file from the backup. An untested "
+                        "backup is a hope, not a backup.")):
+            row = Adw.ActionRow(title=title, subtitle=sub, use_markup=False)
+            row.set_subtitle_lines(4)
+            notes.add(row)
+        self.add(notes)
+        GLib.idle_add(self._load)
+
+    def _load(self):
+        self.run_bg(None, None, bbk.collect, None, then=self._show)
+        return False
+
+    def _show(self, f):
+        v = f["verdict"]
+        set_card_status(self._header, v["headline"])
+        tools, drives = f["tools"], f["drives"]
+        dirs = f["snapshot_dirs"]
+        self._rows["snap"].set_subtitle(
+            ("Found " + ", ".join(d["path"] for d in dirs)) if dirs else
+            "None found" + (f"  ·  {', '.join(tools['snapshot'])} installed" if tools["snapshot"] else ""))
+        self._rows["backup"].set_subtitle(
+            ", ".join(tools["backup"]) + " installed" if tools["backup"] else "No backup program installed")
+        self._rows["sched"].set_subtitle(
+            ", ".join(f["timers"]) if f["timers"] else "Nothing is scheduled to run")
+        self._rows["drive"].set_subtitle(
+            "; ".join(f"{d['label'] or d['name']} ({d['size']}, {d['fstype']})"
+                      + (" mounted" if d["mounted"] else " not mounted") for d in drives)
+            if drives else "No external drive connected")
+        sp = f["space"]
+        fs = f["mounts"].get("/", {})
+        self._rows["space"].set_subtitle(
+            f"{bbk.human_bytes(sp['used'])} used of {bbk.human_bytes(sp['total'])} ({sp['used_pct']}%)"
+            + (f"  ·  {fs['fstype']} on an encrypted disk" if fs else ""))
+        for row in self._step_rows:
+            self._steps.remove(row)
+        self._step_rows = []
+        self._steps.set_visible(bool(f["advice"]))
+        for step in f["advice"]:
+            row = Adw.ActionRow(title=step["title"], subtitle=step["why"], use_markup=False)
+            row.set_subtitle_lines(3)
+            cmd = Gtk.Button(label="Copy command", valign=Gtk.Align.CENTER)
+            cmd.connect("clicked", lambda _b, c=step["command"]: (
+                self.get_clipboard().set(c), toast(self, f"Copied: {c}")))
+            row.add_suffix(cmd)
+            self._steps.add(row)
+            self._step_rows.append(row)
+
+
 # ---------------------------------------------------------------- Appearance
 class AppearancePage(Adw.PreferencesPage):
     """Live dials for the window's glass look.
@@ -2521,6 +2608,7 @@ PAGE_META = (
     (FingerprintPage, Entry("Fingerprint", "fingerprint", 3, "finger reader biometric enroll unlock")),
     (FirewallPage, Entry("Firewall", "firewall", 3, "ports listening network exposed services open")),
     (UpdatesPage, Entry("Updates", "updates", 4, "software packages upgrade security patches dnf flatpak")),
+    (BackupsPage, Entry("Backups", "backup", 4, "snapshot backup restore btrfs snapper restic external drive")),
     (StartupPage, Entry("Startup", "startup", 4, "services login autostart idle lock screen timeout sleep")),
     (HealthPage, Entry("Health", "health", 4, "problems errors failed services duplicate processes logs")),
     (SystemPage, Entry("System", "system", 4, "about info hardware kernel memory")),
