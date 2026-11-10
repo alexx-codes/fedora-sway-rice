@@ -38,6 +38,7 @@ from . import backend_battery as bbat  # noqa: E402
 from . import backend_defaults as bdef  # noqa: E402
 from . import backend_fingerprint as bfp  # noqa: E402
 from . import backend_health as bh  # noqa: E402
+from . import backend_privacy as bpriv  # noqa: E402
 from . import backend_keyboard as kb  # noqa: E402
 from . import backend_security as bs  # noqa: E402
 from . import backend_startup as bst  # noqa: E402
@@ -2094,6 +2095,155 @@ class FingerprintPage(BusyPage):
         dlg.present(self.get_root())
 
 
+# ---------------------------------------------------------------- Privacy
+class ProfileRow(Adw.ComboRow):
+    """One saved Wi-Fi network and how it presents its hardware address.
+
+    A ComboRow created once and updated in place. Choosing a different mode calls
+    on_change (which asks for confirmation); showing state never fires it."""
+
+    def __init__(self, on_change, default_text):
+        super().__init__(use_markup=False)
+        self.data: dict | None = None
+        self._default_text = default_text
+        self._on_change = on_change
+        self._busy = False
+        self._handler = self.connect("notify::selected", self._on_selected)
+
+    @property
+    def sort_key(self):
+        return (not self.data["active"], self.data["name"].lower())
+
+    def update(self, prof: dict) -> None:
+        self.data = prof
+        self.set_title(prof["name"])
+        notes = {"default": "",
+                 "random": "A new random address on every connection",
+                 "permanent": "Your real hardware address",
+                 "custom": f"Custom setting: {prof['stored']}"}[prof["mode"]]
+        if prof["active"]:
+            notes += ("  ·  " if notes else "") + "Connected now; a change applies when you reconnect"
+        self.set_subtitle(notes)
+        labels = bpriv.mode_labels() + ([f"Custom: {prof['stored']}"] if prof["mode"] == "custom" else [])
+        index = (len(bpriv.MODES) if prof["mode"] == "custom"
+                 else [k for k, _l, _v in bpriv.MODES].index(prof["mode"]))
+        self.handler_block(self._handler)
+        self.set_model(Gtk.StringList.new(labels))
+        self.set_selected(index)
+        self.handler_unblock(self._handler)
+
+    def _on_selected(self, *_a):
+        idx = self.get_selected()
+        if idx < len(bpriv.MODES) and self.data is not None:
+            key = bpriv.MODES[idx][0]
+            if key != self.data["mode"]:
+                self._on_change(self, self.data, key)
+
+
+class PrivacyPage(BusyPage):
+    """Wi-Fi address privacy per saved network, plus VPN status.
+
+    Reading is free of prompts. CHANGING a saved network needs an administrator
+    password (NetworkManager's rule), so each change asks you to confirm first and
+    says so. Nothing here reconnects you: a change applies the next time you join."""
+
+    def __init__(self):
+        super().__init__(title="Privacy", icon_name="security-low-symbolic")
+        self._header = header_card("privacy", "Privacy", "Checking…")
+        self.add(self._header)
+        self._default_text = ""
+
+        self._sync = RowSync(lambda _p: ProfileRow(self._confirm_change, self._default_text))
+        self._group = Adw.PreferencesGroup(
+            title="Wi-Fi hardware address",
+            description="Networks can recognise your laptop by its hardware (MAC) address. "
+                        "Choose how each saved network sees you. Changing one asks for your password.")
+        self._group.add(self._sync.listbox)
+        self.add(self._group)
+
+        vpn = Adw.PreferencesGroup(title="VPN")
+        self._vpn_row = Adw.ActionRow(title="Status", use_markup=False)
+        vpn.add(self._vpn_row)
+        proton = Adw.ActionRow(title="Proton VPN", use_markup=False,
+                               subtitle="Open the Proton VPN app to connect")
+        self._proton_btn = Gtk.Button(label="Open", valign=Gtk.Align.CENTER)
+        self._proton_btn.connect("clicked", self._on_proton)
+        proton.add_suffix(self._proton_btn)
+        vpn.add(proton)
+        self.add(vpn)
+
+        notes = Adw.PreferencesGroup(title="Good to know")
+        for title, sub in (
+            ("Automatic is already private",
+             "Fedora gives each network its own stable address, so two networks cannot "
+             "link you together, and a network you revisit still recognises you."),
+            ("Random every time can annoy",
+             "Hotel, campus and cafe portals that remember devices by address will ask "
+             "you to sign in again at every connection."),
+            ("Your real address",
+             "Only needed for a network that allow-lists your laptop's hardware address.")):
+            row = Adw.ActionRow(title=title, subtitle=sub, use_markup=False)
+            row.set_subtitle_lines(3)
+            notes.add(row)
+        self.add(notes)
+        GLib.idle_add(self._load)
+
+    def _load(self):
+        self.run_bg(None, None, bpriv.collect, None, then=self._show)
+        return False
+
+    def _show(self, r):
+        self._default_text = bpriv.explain_default(r["default"])
+        self._group.set_description(
+            "Networks can recognise your laptop by its hardware (MAC) address. Choose how each "
+            f"saved network sees you. Automatic means {self._default_text}. Changing one asks "
+            "for your password.")
+        for row in self._sync.rows.values():
+            row._default_text = self._default_text
+        self._sync.sync(r["profiles"], key=lambda p: p["uuid"])
+        n = len(r["profiles"])
+        manual = sum(p["mode"] != "default" for p in r["profiles"])
+        set_card_status(self._header,
+                        f"{n} saved network{'s' if n != 1 else ''}"
+                        + (f"  ·  {manual} with a custom address setting" if manual
+                           else "  ·  all use the automatic address"))
+        active = r["vpn"]["active"]
+        saved = len(r["vpn"]["saved"])
+        self._vpn_row.set_subtitle(
+            ("Connected: " + ", ".join(active)) if active
+            else "No VPN is connected" + (f" ({saved} saved)" if saved else ""))
+        self._proton_btn.set_sensitive(r["proton"])
+        if not r["proton"]:
+            self._proton_btn.set_label("Not installed")
+
+    def _on_proton(self, _btn):
+        if not bpriv.open_proton():
+            toast(self, "Could not start the Proton VPN app")
+
+    def _confirm_change(self, row, prof, key):
+        label = dict((k, l) for k, l, _v in bpriv.MODES)[key]
+        dlg = Adw.AlertDialog(
+            heading=f"Change the address for {prof['name']}?",
+            body=f"New setting: {label}.\n\nYou will be asked for your password. The change "
+                 f"applies the next time you connect to this network; nothing disconnects now.")
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("change", "Change")
+        dlg.set_response_appearance("change", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_close_response("cancel")
+
+        def on_resp(_d, resp):
+            if resp == "change":
+                self.run_bg(row, None, lambda: bpriv.set_mode(prof["uuid"], key),
+                            lambda okd, out: (f"{prof['name']}: address setting saved" if okd
+                                              else f"Could not change it: {out}"),
+                            then=lambda _r: self._load())
+            else:
+                self._load()                      # snap the picker back to the real value
+
+        dlg.connect("response", on_resp)
+        dlg.present(self.get_root())
+
+
 # ---------------------------------------------------------------- Appearance
 class AppearancePage(Adw.PreferencesPage):
     """Live dials for the window's glass look.
@@ -2212,6 +2362,7 @@ PAGE_META = (
     (PowerPage, Entry("Power", "power", 2, "battery profile lid suspend")),
     (DefaultsPage, Entry("Default apps", "defaults", 2, "browser pdf editor files open with mime")),
     (SecurityPage, Entry("Security", "security", 3, "protection checklist encryption secure boot selinux")),
+    (PrivacyPage, Entry("Privacy", "privacy", 3, "wifi mac address random vpn proton tracking hardware")),
     (FingerprintPage, Entry("Fingerprint", "fingerprint", 3, "finger reader biometric enroll unlock")),
     (FirewallPage, Entry("Firewall", "firewall", 3, "ports listening network exposed services open")),
     (UpdatesPage, Entry("Updates", "updates", 4, "software packages upgrade security patches dnf flatpak")),
