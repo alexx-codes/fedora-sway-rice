@@ -21,6 +21,7 @@ gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Adw, Gdk, GdkPixbuf, GLib, GObject, Gtk  # noqa: E402
 
 from . import backend as b  # noqa: E402
+from . import profiling  # noqa: E402
 
 APP_ID = "dev.rice.Settings"
 
@@ -1076,6 +1077,7 @@ class Window(Adw.ApplicationWindow):
 
         self.toaster.set_child(split)
         self.set_content(self.toaster)
+        profiling.watch_window(self)  # no-op unless RICE_SETTINGS_PROFILE=1
 
 
 class App(Adw.Application):
