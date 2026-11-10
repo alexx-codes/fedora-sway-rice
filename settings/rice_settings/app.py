@@ -11,12 +11,14 @@ display. This module is presentation only.
 from __future__ import annotations
 
 import threading
+from pathlib import Path
 
 import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, GLib, GObject, Gtk  # noqa: E402
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Adw, Gdk, GdkPixbuf, GLib, GObject, Gtk  # noqa: E402
 
 from . import backend as b  # noqa: E402
 
@@ -160,23 +162,51 @@ class WallpaperPage(BusyPage):
                            max_children_per_line=4, row_spacing=10,
                            column_spacing=10, margin_top=10, margin_bottom=10,
                            homogeneous=True)
+        self._pending_thumbs = []
         for p in papers:
             flow.append(self._tile(p))
         wrap = Adw.PreferencesGroup()
         wrap.add(flow)
         self.add(wrap)
+        threading.Thread(target=self._load_thumbs,
+                         args=(self._pending_thumbs,), daemon=True).start()
+
+    @staticmethod
+    def _thumb_file(path):
+        st = path.stat()
+        cache = Path(GLib.get_user_cache_dir()) / "rice-settings" / "thumbs"
+        cache.mkdir(parents=True, exist_ok=True)
+        return cache / f"{path.stem}-{st.st_size}-{int(st.st_mtime)}.png"
+
+    def _load_thumbs(self, items):
+        """Worker thread: build/reuse a 380x220 thumbnail per wallpaper, then
+        hand each texture to the GTK thread. Cached, so only the first open
+        pays the decode cost."""
+        for pic, path in items:
+            try:
+                tf = self._thumb_file(path)
+                if tf.is_file():
+                    pb = GdkPixbuf.Pixbuf.new_from_file(str(tf))
+                else:
+                    pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(
+                        str(path), 380, 220, True)
+                    pb.savev(str(tf), "png", [], [])
+                GLib.idle_add(pic.set_paintable, Gdk.Texture.new_for_pixbuf(pb))
+            except Exception:
+                continue
 
     def _tile(self, path):
         btn = Gtk.Button(has_frame=False, tooltip_text=path.name)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        try:
-            pic = Gtk.Picture.new_for_filename(str(path))
-            pic.set_size_request(190, 110)
-            pic.set_content_fit(Gtk.ContentFit.COVER)
-            pic.add_css_class("card")
-            box.append(pic)
-        except GLib.Error:
-            box.append(Gtk.Label(label="(unreadable image)"))
+        # Empty placeholder now; the cached thumbnail is filled in by
+        # _load_thumbs() on a worker thread. Decoding the full-size originals
+        # here (some are 6000x4000 / 40 MB) froze startup for seconds.
+        pic = Gtk.Picture()
+        pic.set_size_request(190, 110)
+        pic.set_content_fit(Gtk.ContentFit.COVER)
+        pic.add_css_class("card")
+        box.append(pic)
+        self._pending_thumbs.append((pic, path))
         lbl = Gtk.Label(label=path.stem, ellipsize=3, max_width_chars=22)
         lbl.add_css_class("caption")
         box.append(lbl)
@@ -484,7 +514,7 @@ class KeyboardPage(Adw.PreferencesPage):
         for row in b.keybinds():
             by_cat.setdefault(row["category"], []).append(row)
         for cat, rows in by_cat.items():
-            g = Adw.PreferencesGroup(title=cat)
+            g = Adw.PreferencesGroup(title=GLib.markup_escape_text(cat))
             for r in rows:
                 g.add(Adw.ActionRow(title=r["keys"], subtitle=r["description"]))
             self.add(g)
@@ -556,10 +586,26 @@ class SystemPage(Adw.PreferencesPage):
         super().__init__(title="System", icon_name="computer-symbolic")
         g = Adw.PreferencesGroup(title="System information")
         self.add(g)
-        for k, v in b.system_info().items():
-            row = Adw.ActionRow(title=k, subtitle=v)
-            row.set_subtitle_selectable(True)
-            g.add(row)
+        loading = Adw.ActionRow(title="Loading…")
+        g.add(loading)
+
+        # system_info() runs fwupdmgr (~1.3 s) and others: off the GTK thread.
+        def fill(info):
+            g.remove(loading)
+            for k, v in info.items():
+                row = Adw.ActionRow(title=k, subtitle=v)
+                row.set_subtitle_selectable(True)
+                g.add(row)
+            return False
+
+        def worker():
+            try:
+                info = b.system_info()
+            except Exception as exc:
+                info = {"Error": str(exc)}
+            GLib.idle_add(fill, info)
+
+        threading.Thread(target=worker, daemon=True).start()
 
 
 # ---------------------------------------------------------------- Network
@@ -949,8 +995,18 @@ class AudioPage(BusyPage):
 # ---------------------------------------------------------------- window
 # Pages in sidebar order. The one place a page is registered — the sidebar
 # list and the ViewStack are both built from this tuple.
-PAGES = (WallpaperPage, NetworkPage, BluetoothPage, AudioPage, DisplayPage,
-         InputPage, KeyboardPage, PowerPage, SystemPage)
+PAGE_META = (
+    (WallpaperPage, "Wallpaper", "image-x-generic-symbolic"),
+    (NetworkPage, "Network", "network-wireless-symbolic"),
+    (BluetoothPage, "Bluetooth", "network-bluetooth-symbolic"),
+    (AudioPage, "Audio", "audio-speakers-symbolic"),
+    (DisplayPage, "Display", "video-display-symbolic"),
+    (InputPage, "Input", "input-touchpad-symbolic"),
+    (KeyboardPage, "Keyboard", "input-keyboard-symbolic"),
+    (PowerPage, "Power", "battery-symbolic"),
+    (SystemPage, "System", "computer-symbolic"),
+)
+PAGES = tuple(m[0] for m in PAGE_META)
 
 
 class Window(Adw.ApplicationWindow):
@@ -964,12 +1020,13 @@ class Window(Adw.ApplicationWindow):
         sidebar = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
         sidebar.add_css_class("navigation-sidebar")
 
-        for cls in PAGES:
-            page = cls()
-            view.add_titled(page, page.get_title(), page.get_title())
-            row = Adw.ActionRow(title=page.get_title())
-            row.add_prefix(Gtk.Image.new_from_icon_name(page.get_icon_name()))
-            row.page = page
+        # Pages are built on first visit, not at startup: building all nine
+        # up front ran every backend query (nmcli, bluetoothctl, wpctl,
+        # fwupdmgr, full-size image decoding) before the window could appear.
+        for cls, ptitle, picon in PAGE_META:
+            row = Adw.ActionRow(title=ptitle)
+            row.add_prefix(Gtk.Image.new_from_icon_name(picon))
+            row.cls, row.ptitle, row.page = cls, ptitle, None
             sidebar.append(row)
 
         split = Adw.OverlaySplitView(min_sidebar_width=200,
@@ -1001,8 +1058,11 @@ class Window(Adw.ApplicationWindow):
         def on_select(_lb, row):
             if row is None:
                 return
+            if row.page is None:
+                row.page = row.cls()
+                view.add_titled(row.page, row.ptitle, row.ptitle)
             view.set_visible_child(row.page)
-            title.set_title(row.page.get_title())
+            title.set_title(row.ptitle)
             if split.get_collapsed():
                 split.set_show_sidebar(False)
 
