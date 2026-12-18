@@ -17,3 +17,14 @@ CREATE TABLE entries (
 );
 
 CREATE INDEX idx_entries_tool ON entries (tool, priority);
+
+-- Sections: the order and heading text for each category inside a tool.
+-- The launcher lists sections by 'position' and prints 'title' as a heading.
+-- Categories with no section row still show, just without a heading, at the end.
+CREATE TABLE sections (
+  tool      TEXT NOT NULL,
+  category  TEXT NOT NULL,
+  position  INTEGER NOT NULL,
+  title     TEXT NOT NULL,
+  PRIMARY KEY (tool, category)
+);

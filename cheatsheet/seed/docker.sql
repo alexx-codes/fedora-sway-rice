@@ -27,7 +27,7 @@ INSERT INTO entries (tool, category, command, summary, when_to_use, flags, gotch
   'docker logs --help (local); https://docs.docker.com/reference/cli/docker/container/logs/'
 ),
 (
-  'docker', 'exec',
+  'docker', 'containers',
   'docker exec -it <container> sh',
   'Open an interactive shell inside a running container',
   'You need to look around inside a lab container, such as Juice Shop, from the inside',
@@ -40,7 +40,7 @@ INSERT INTO entries (tool, category, command, summary, when_to_use, flags, gotch
   'docker exec --help (local)'
 ),
 (
-  'docker', 'run',
+  'docker', 'containers',
   'docker run -it --rm <image> sh',
   'Start a throwaway container with a shell, removed when you exit',
   'You want to test a tool or image without leaving a container behind',
@@ -60,3 +60,8 @@ INSERT INTO entries (tool, category, command, summary, when_to_use, flags, gotch
   1,
   'docker stop --help (local)'
 );
+
+-- Section order and headings for the docker list.
+INSERT INTO sections (tool, category, position, title) VALUES
+  ('docker', 'containers', 1, 'Containers'),
+  ('docker', 'logs',       2, 'Logs');

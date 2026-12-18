@@ -80,10 +80,24 @@ list_entries() {
     [[ "$tool" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || return 0
     {
         printf ".parameter set @tool '%s'\n" "$tool"
+        # Sections in position order. Each section gets a heading row (empty id, so
+        # Enter and the preview ignore it), then its entries by priority. Entries in
+        # a category with no section row go last, without a heading.
         cat <<'SQL'
-SELECT id,
-       printf('%s %-44s %s', CASE WHEN priority = 1 THEN '*' ELSE ' ' END, command, summary)
-FROM entries WHERE tool = @tool ORDER BY priority, id;
+SELECT id, display FROM (
+    SELECT s.position AS pos, 0 AS sub, 0 AS pri, '' AS id,
+           '── ' || s.title || ' ──' AS display
+    FROM sections s
+    WHERE s.tool = @tool
+      AND EXISTS (SELECT 1 FROM entries e WHERE e.tool = s.tool AND e.category = s.category)
+    UNION ALL
+    SELECT COALESCE(s.position, 99), 1, e.priority, e.id,
+           printf('%s %-44s %s', CASE WHEN e.priority = 1 THEN '*' ELSE ' ' END, e.command, e.summary)
+    FROM entries e
+    LEFT JOIN sections s ON s.tool = e.tool AND s.category = e.category
+    WHERE e.tool = @tool
+)
+ORDER BY pos, sub, pri, id;
 SQL
     } | run_sql
 }
@@ -130,6 +144,7 @@ main() {
                 --info=inline-right --delimiter=$'\t' --with-nth=2.. "$(fzf_colors)" \
                 --prompt="$tool> " --header='Ctrl-B tools  ·  Alt-P preview  ·  Esc quit' \
                 --expect=ctrl-b --bind 'enter:ignore' --bind 'alt-p:toggle-preview' \
+                --bind 'load:down' \
                 --preview "$(printf '%q' "$self") --preview {1}" --preview-window='right:50%:wrap') || true
 
         key=$(printf '%s\n' "$out" | head -n1)

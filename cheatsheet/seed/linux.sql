@@ -398,3 +398,14 @@ available  the figure that matters; cache can be freed',
   1,
   'journalctl --help (local)'
 );
+
+-- Section order and headings for the linux list: networking first, then troubleshooting.
+INSERT INTO sections (tool, category, position, title) VALUES
+  ('linux', 'networking', 1, 'Networking'),
+  ('linux', 'dns',        2, 'DNS'),
+  ('linux', 'services',   3, 'Services'),
+  ('linux', 'logs',       4, 'Logs'),
+  ('linux', 'processes',  5, 'Processes'),
+  ('linux', 'memory',     6, 'Memory'),
+  ('linux', 'disks',      7, 'Disks'),
+  ('linux', 'usb',        8, 'USB and disk images');

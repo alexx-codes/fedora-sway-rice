@@ -94,3 +94,11 @@ latest=now  end at the current time (the default)',
   3,
   'https://docs.splunk.com/Documentation/Splunk/latest/SearchReference/Commandsbycategory (search-result summary)'
 );
+
+-- Section order and headings for the splunk list: the order you build a search in.
+INSERT INTO sections (tool, category, position, title) VALUES
+  ('splunk', 'search',    1, 'Search'),
+  ('splunk', 'filter',    2, 'Filter'),
+  ('splunk', 'transform', 3, 'Transform'),
+  ('splunk', 'aggregate', 4, 'Aggregate'),
+  ('splunk', 'output',    5, 'Output');
