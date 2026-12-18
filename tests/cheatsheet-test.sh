@@ -31,7 +31,10 @@ check "build succeeds from repo seeds" test -s "$db"
 
 # --- data ----------------------------------------------------------------
 count=$(sqlite3 "$db" "SELECT COUNT(*) FROM entries;")
-check "5 docker entries loaded" test "$count" = 5
+check "docker has 5 entries" test "$(sqlite3 "$db" "SELECT COUNT(*) FROM entries WHERE tool='docker';")" = 5
+check "linux has 17 entries" test "$(sqlite3 "$db" "SELECT COUNT(*) FROM entries WHERE tool='linux';")" = 17
+check "splunk has 9 entries" test "$(sqlite3 "$db" "SELECT COUNT(*) FROM entries WHERE tool='splunk';")" = 9
+check "total is 31 entries" test "$count" = 31
 
 bad_prio=$(sqlite3 "$db" "SELECT COUNT(*) FROM entries WHERE priority NOT IN (1,2,3);")
 check "every priority is 1, 2 or 3" test "$bad_prio" = 0
