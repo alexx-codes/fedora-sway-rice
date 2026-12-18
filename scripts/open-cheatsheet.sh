@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # open-cheatsheet.sh — read-only command cheatsheet, opened by Mod+slash in a floating kitty.
 #
-# Two fzf steps: 1) pick a tool   2) search that tool's entries.
-#   Enter        select a tool / stay on an entry (does nothing on an entry)
-#   Ctrl-B       back to the tool picker
+# Two screens: 1) pick a tool   2) search that tool's entries (fzf), then an
+# optional detail screen for one entry.
+#   Up / Down    move the cursor
+#   Right, Enter go forward: open a tool, or open an entry's details
+#   Left         go back: from the list to the tool picker, from details to the list
+#   Ctrl-B       same as Left in the list
 #   Alt-P        show or hide the preview pane
-#   Esc          quit
+#   Esc          quit from anywhere
 # Nothing is copied or run. This script only displays text.
 #
 # Internal use: "open-cheatsheet.sh --preview <id>" prints one entry for fzf's preview pane.
@@ -63,13 +66,41 @@ fzf_colors() {
     printf '%s' "--color=bg:#${c[BG]},fg:#${c[FG]},hl:#${c[ACCENT]},bg+:#${c[BG_HL]},fg+:#${c[FG]},hl+:#${c[ACCENT]},prompt:#${c[ACCENT]},pointer:#${c[ACCENT]},marker:#${c[ACCENT]},header:#${c[MUTED]},info:#${c[MUTED]},border:#${c[BORDER]}"
 }
 
+# Tool picker. Prints the key pressed (left, right or enter) on line 1 and the
+# chosen row on line 2. Esc exits fzf with status 130, which the caller checks.
 pick_tool() {
     printf "SELECT tool, tool || '   (' || COUNT(*) || ' entries)' FROM entries GROUP BY tool ORDER BY tool;\n" \
         | run_sql \
         | fzf --layout=reverse --height=100% --border=rounded --info=inline-right \
               --delimiter=$'\t' --with-nth=2 "$(fzf_colors)" \
-              --prompt='tool> ' --header='Enter open  ·  Esc quit' \
-        | cut -f1 || true
+              --prompt='tool> ' --header='Right or Enter: open  ·  Esc: quit' \
+              --expect=left,right,enter
+}
+
+# Detail screen for one entry. Left arrow goes back to the list; Esc quits.
+# Arrow keys arrive as escape sequences, so read the rest of the sequence after the ESC byte.
+read_key() {
+    local k rest=""
+    IFS= read -rsn1 k || return 1
+    if [[ "$k" == $'\e' ]]; then
+        IFS= read -rsn2 -t 0.05 rest || true
+        k="$k$rest"
+    fi
+    printf '%s' "$k"
+}
+
+show_detail() {
+    local id="$1" k
+    while true; do
+        clear
+        FZF_PREVIEW_COLUMNS="$(tput cols 2>/dev/null || echo 80)" show_entry "$id"
+        echo "  Left arrow: back to the list   ·   Esc: quit"
+        k=$(read_key) || exit 0
+        case "$k" in
+            $'\e[D'|$'\eOD') return 0 ;;   # left arrow (normal and application cursor modes)
+            $'\e')           exit 0 ;;     # bare Esc
+        esac
+    done
 }
 
 list_entries() {
@@ -86,7 +117,7 @@ list_entries() {
         cat <<'SQL'
 SELECT id, display FROM (
     SELECT s.position AS pos, 0 AS sub, 0 AS pri, '' AS id,
-           '── ' || s.title || ' ──' AS display
+           upper(s.title) AS display
     FROM sections s
     WHERE s.tool = @tool
       AND EXISTS (SELECT 1 FROM entries e WHERE e.tool = s.tool AND e.category = s.category)
@@ -99,7 +130,12 @@ SELECT id, display FROM (
 )
 ORDER BY pos, sub, pri, id;
 SQL
-    } | run_sql
+    } | run_sql \
+      | awk 'BEGIN { FS = OFS = "\t"; ESC = sprintf("%c", 27) }
+             # Heading rows (empty id) get bold + underline. The codes are added here, not in SQL,
+             # because the sqlite3 CLI prints control characters as ^[ text.
+             $1 == "" { $2 = ESC "[1;4m" $2 ESC "[0m" }
+             { print }'
 }
 
 main() {
@@ -135,20 +171,37 @@ main() {
         exit 1
     fi
 
-    local tool out key
+    # Keys: Right/Enter go forward (open a tool, or open an entry's detail),
+    # Left goes back, Esc quits from any screen. fzf exits 130 on Esc, so the
+    # status is checked before anything else.
+    local tool out key sel rc
     while true; do
-        tool=$(pick_tool)
-        [ -n "$tool" ] || exit 0
-
-        out=$(list_entries "$tool" | fzf --layout=reverse --height=100% --border=rounded \
-                --info=inline-right --delimiter=$'\t' --with-nth=2.. "$(fzf_colors)" \
-                --prompt="$tool> " --header='Ctrl-B tools  ·  Alt-P preview  ·  Esc quit' \
-                --expect=ctrl-b --bind 'enter:ignore' --bind 'alt-p:toggle-preview' \
-                --bind 'load:down' \
-                --preview "$(printf '%q' "$self") --preview {1}" --preview-window='right:50%:wrap') || true
-
+        rc=0
+        out=$(pick_tool) || rc=$?
+        [ "$rc" -eq 130 ] && exit 0
         key=$(printf '%s\n' "$out" | head -n1)
-        [ "$key" = "ctrl-b" ] || exit 0
+        sel=$(printf '%s\n' "$out" | sed -n 2p | cut -f1)
+        [ "$key" = "left" ] && continue     # nothing is further back than the picker
+        tool="$sel"
+        [ -n "$tool" ] || continue
+
+        while true; do
+            rc=0
+            out=$(list_entries "$tool" | fzf --layout=reverse --height=100% --border=rounded \
+                    --info=inline-right --delimiter=$'\t' --with-nth=2.. --ansi --gap --gap-line=' ' "$(fzf_colors)" \
+                    --prompt="$tool> " \
+                    --header='Left: back  ·  Right/Enter: details  ·  Alt-P: preview  ·  Esc: quit' \
+                    --expect=left,right,enter,ctrl-b --bind 'alt-p:toggle-preview' \
+                    --bind 'load:down' \
+                    --preview "$(printf '%q' "$self") --preview {1}" --preview-window='right:50%:wrap') || rc=$?
+            [ "$rc" -eq 130 ] && exit 0
+            key=$(printf '%s\n' "$out" | head -n1)
+            sel=$(printf '%s\n' "$out" | sed -n 2p | cut -f1)
+            case "$key" in
+                left|ctrl-b) break ;;                              # back to the tool picker
+                *) if [[ "$sel" =~ ^[0-9]+$ ]]; then show_detail "$sel"; fi ;;  # heading rows have no id
+            esac
+        done
     done
 }
 

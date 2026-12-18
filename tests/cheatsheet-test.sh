@@ -118,19 +118,19 @@ check "list returns all 5 docker entries" test "$lines" = 5
 first=$(printf '%s\n' "$list" | awk -F'\t' '$1 != "" {print $2; exit}')
 check "priority-1 entries carry the star marker" bash -c 'case "$1" in "* "*) exit 0;; *) exit 1;; esac' _ "$first"
 check "docker list starts with the Containers heading" \
-    bash -c 'printf "%s\n" "$1" | head -n1 | grep -q "Containers"' _ "$list"
+    bash -c 'printf "%s\n" "$1" | head -n1 | grep -qi "Containers"' _ "$list"
 
 # Section order: Linux starts with Networking, and USB comes after Disks.
 linux_list=$(CHEATSHEET_DB="$db" bash -c 'source <(sed "/^main \"\$@\"/d" "$1"); db="$CHEATSHEET_DB"; list_entries linux' _ "$open" 2>&1)
 check "linux list starts with the Networking heading" \
-    bash -c 'printf "%s\n" "$1" | head -n1 | grep -q "Networking"' _ "$linux_list"
+    bash -c 'printf "%s\n" "$1" | head -n1 | grep -qi "Networking"' _ "$linux_list"
 check "linux USB heading comes after Disks heading" \
-    bash -c 'h=$(printf "%s\n" "$1" | grep -n "Disks ──" | cut -d: -f1); u=$(printf "%s\n" "$1" | grep -n "USB and disk" | cut -d: -f1); [ -n "$h" ] && [ -n "$u" ] && [ "$u" -gt "$h" ]' _ "$linux_list"
+    bash -c 'h=$(printf "%s\n" "$1" | grep -n "1;4mDISKS" | cut -d: -f1); u=$(printf "%s\n" "$1" | grep -n "1;4mUSB AND DISK" | cut -d: -f1); [ -n "$h" ] && [ -n "$u" ] && [ "$u" -gt "$h" ]' _ "$linux_list"
 check "heading rows have no id" \
     bash -c 'printf "%s\n" "$1" | grep "──" | awk -F"\t" "\$1 != \"\"" | grep -q . && exit 1 || exit 0' _ "$linux_list"
 splunk_list=$(CHEATSHEET_DB="$db" bash -c 'source <(sed "/^main \"\$@\"/d" "$1"); db="$CHEATSHEET_DB"; list_entries splunk' _ "$open" 2>&1)
 check "splunk list starts with the Search heading" \
-    bash -c 'printf "%s\n" "$1" | head -n1 | grep -q "Search"' _ "$splunk_list"
+    bash -c 'printf "%s\n" "$1" | head -n1 | grep -qi "Search"' _ "$splunk_list"
 
 # A tool name containing a quote must not break out of the SQL string.
 list=$(CHEATSHEET_DB="$db" bash -c 'source <(sed "/^main \"\$@\"/d" "$1"); db="$CHEATSHEET_DB"; list_entries "do'"'"'cker"' _ "$open" 2>&1)
