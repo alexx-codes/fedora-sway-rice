@@ -33,8 +33,8 @@ check "build succeeds from repo seeds" test -s "$db"
 count=$(sqlite3 "$db" "SELECT COUNT(*) FROM entries;")
 check "docker has 5 entries" test "$(sqlite3 "$db" "SELECT COUNT(*) FROM entries WHERE tool='docker';")" = 5
 check "linux has 37 entries" test "$(sqlite3 "$db" "SELECT COUNT(*) FROM entries WHERE tool='linux';")" = 37
-check "splunk has 9 entries" test "$(sqlite3 "$db" "SELECT COUNT(*) FROM entries WHERE tool='splunk';")" = 9
-check "total is 51 entries" test "$count" = 51
+check "splunk has 15 entries" test "$(sqlite3 "$db" "SELECT COUNT(*) FROM entries WHERE tool='splunk';")" = 15
+check "total is 57 entries" test "$count" = 57
 check "every dd entry warns about the wrong disk" \
     bash -c 'sqlite3 "$1" "SELECT gotcha FROM entries WHERE command LIKE '\''sudo dd%'\'';" | grep -q "erases"' _ "$db"
 check "every wipefs -a entry carries a destructive gotcha" \
