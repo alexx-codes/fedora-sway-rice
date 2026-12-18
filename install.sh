@@ -265,6 +265,8 @@ deploy_tree() { # deploy_tree <src-dir> <dst-dir>  (copies + placeholder substit
     local src="$1" dst="$2"
     mkdir -p "$dst"
     (cd "$src" && find . -type f) | while read -r f; do
+        # Build output (cheatsheet.db, -journal, -wal) is binary: copy it never, sed it never.
+        case "$f" in *.db|*.db-*|*.db.*|*.db[-.]*) continue ;; esac
         local d="$dst/${f#./}"
         mkdir -p "$(dirname "$d")"
         sed -e "s|__HOME__|$HOME|g" \
@@ -331,6 +333,14 @@ deploy_configs() {
 
     deploy_tree "$repo/theme" "$cfg/rice/theme"
     deploy_tree "$repo/scripts" "$cfg/rice/scripts"
+    deploy_tree "$repo/cheatsheet" "$cfg/rice/cheatsheet"
+    # Build the cheatsheet DB straight into the deployed location, so $mod+slash works on a fresh install.
+    if command -v sqlite3 >/dev/null 2>&1; then
+        CHEATSHEET_DB="$cfg/rice/cheatsheet/cheatsheet.db" "$cfg/rice/scripts/build-cheatsheet-db.sh" \
+            || warn "cheatsheet DB build failed; Mod+slash will say how to rebuild it"
+    else
+        warn "sqlite3 missing: Mod+slash cheatsheet needs it (sudo dnf install sqlite)"
+    fi
     # matugen templates for the wallpaper-derived palette. config.toml points
     # at ~/.config/rice/matugen/templates, so it must land here, not in
     # ~/.config/matugen — the rice does not take over a shared matugen setup.

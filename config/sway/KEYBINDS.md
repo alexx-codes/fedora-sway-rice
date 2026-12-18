@@ -41,6 +41,7 @@
 | Keys | Action |
 |------|--------|
 | `$mod+Return` | Open a terminal (kitty) on the current workspace |
+| `$mod+slash` | Command cheatsheet: pick a tool, then search (read-only) |
 | `$mod+a` | App launcher (rofi) |
 | `$mod+Shift+c` | Jump to workspace 2 and launch/focus VS Code |
 | `$mod+b` | Open your default browser (whatever xdg-settings reports) |

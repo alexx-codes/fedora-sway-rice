@@ -26,6 +26,8 @@ swaylock	base	swaylock	Screen lock
 kitty	base	kitty	Terminal (GPU-accelerated, ligature-capable)
 waybar	base	waybar	Status bar
 rofi-wayland	base	rofi	Launcher and dmenu backend for every picker
+fzf	deps	fzf	Fuzzy finder for the command cheatsheet (Mod+slash)
+sqlite	deps	sqlite3	Database behind the command cheatsheet (Mod+slash)
 SwayNotificationCenter	base	swaync	Notification daemon + control center
 grim	base	grim	Screenshot capture
 slurp	base	slurp	Region selection for screenshots

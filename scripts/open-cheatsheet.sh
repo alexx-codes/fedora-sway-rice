@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# open-cheatsheet.sh — read-only command cheatsheet, opened by Mod+slash in a floating kitty.
+#
+# Two fzf steps: 1) pick a tool   2) search that tool's entries.
+#   Enter        select a tool / stay on an entry (does nothing on an entry)
+#   Ctrl-B       back to the tool picker
+#   Alt-P        show or hide the preview pane
+#   Esc          quit
+# Nothing is copied or run. This script only displays text.
+#
+# Internal use: "open-cheatsheet.sh --preview <id>" prints one entry for fzf's preview pane.
+set -euo pipefail
+
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+self="$script_dir/open-cheatsheet.sh"
+db="${CHEATSHEET_DB:-$script_dir/../cheatsheet/cheatsheet.db}"
+colors_env="$script_dir/../theme/colors.env"
+
+# Read-only SQL on stdin. Fixed SQL text only; user-chosen values go through
+# .parameter set, never into the SQL string itself.
+run_sql() { sqlite3 -readonly -batch -separator $'\t' "$db"; }
+
+# One entry's column, by id. $1 is a column name from this file, not user input.
+field() {
+    local col="$1" id="$2"
+    printf ".parameter set @id %s\nSELECT COALESCE(%s, '') FROM entries WHERE id = @id;\n" \
+        "$id" "$col" | run_sql
+}
+
+# Preview for one entry. The id arrives from fzf's {1} placeholder, so check it is a plain integer first.
+show_entry() {
+    local id="${1:-}"
+    if ! [[ "$id" =~ ^[0-9]+$ ]]; then
+        echo "no entry selected"
+        return 0
+    fi
+    local cols="${FZF_PREVIEW_COLUMNS:-60}"
+    [[ "$cols" =~ ^[0-9]+$ ]] || cols=60   # checked before arithmetic, so the env value is never evaluated
+    local width=$(( cols - 4 ))
+    local pair label col val
+    for pair in "COMMAND:command" "SUMMARY:summary" "WHEN TO USE:when_to_use" \
+                "FLAGS:flags" "GOTCHA:gotcha" "SOURCE:source"; do
+        label=${pair%%:*}
+        col=${pair#*:}
+        val=$(field "$col" "$id")
+        [ -n "$val" ] || continue
+        printf '%s\n' "$label"
+        printf '%s\n' "$val" | fold -s -w "$width" | sed 's/^/  /'
+        echo
+    done
+}
+
+# Colors come from the active palette (theme/colors.env, Ashfall), not hardcoded.
+# A value that is not a 6-digit hex falls back to a default, so a bad palette cannot break fzf.
+fzf_colors() {
+    local key val
+    # Fallbacks are the Ashfall values from theme/colors.env, used only if the palette is missing or bad.
+    local -A c=([BG]=0d0e11 [FG]=c8ccd2 [ACCENT]=8fa0b3 [BG_HL]=1a1d24 [MUTED]=737b87 [BORDER]=4a515c)
+    for key in "${!c[@]}"; do
+        val=$(sed -n "s/^$key=//p" "$colors_env" 2>/dev/null | tr -d '"' | head -n1 || true)
+        [[ "$val" =~ ^[0-9a-fA-F]{6}$ ]] && c[$key]=$val
+    done
+    printf '%s' "--color=bg:#${c[BG]},fg:#${c[FG]},hl:#${c[ACCENT]},bg+:#${c[BG_HL]},fg+:#${c[FG]},hl+:#${c[ACCENT]},prompt:#${c[ACCENT]},pointer:#${c[ACCENT]},marker:#${c[ACCENT]},header:#${c[MUTED]},info:#${c[MUTED]},border:#${c[BORDER]}"
+}
+
+pick_tool() {
+    printf "SELECT tool, tool || '   (' || COUNT(*) || ' entries)' FROM entries GROUP BY tool ORDER BY tool;\n" \
+        | run_sql \
+        | fzf --layout=reverse --height=100% --border=rounded --info=inline-right \
+              --delimiter=$'\t' --with-nth=2 "$(fzf_colors)" \
+              --prompt='tool> ' --header='Enter open  ·  Esc quit' \
+        | cut -f1 || true
+}
+
+list_entries() {
+    # Lines look like: <id><TAB>* command   summary. Priority 1 gets a star, sorted first.
+    local tool="$1"
+    # Allow-list the name before it goes anywhere near SQL. sqlite's .parameter
+    # dot-command mis-parses quotes, so a name with a quote in it must never reach it.
+    [[ "$tool" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || return 0
+    {
+        printf ".parameter set @tool '%s'\n" "$tool"
+        cat <<'SQL'
+SELECT id,
+       printf('%s %-44s %s', CASE WHEN priority = 1 THEN '*' ELSE ' ' END, command, summary)
+FROM entries WHERE tool = @tool ORDER BY priority, id;
+SQL
+    } | run_sql
+}
+
+main() {
+    if [ "${1:-}" = "--preview" ]; then
+        show_entry "${2:-}"
+        exit 0
+    fi
+
+    # Check tools first. Without this, a missing fzf or sqlite3 would make the
+    # window close silently with no message, the failure launch.sh exists to prevent.
+    local missing=()
+    command -v fzf >/dev/null 2>&1 || missing+=(fzf)
+    command -v sqlite3 >/dev/null 2>&1 || missing+=(sqlite3)
+    if [ "${#missing[@]}" -gt 0 ]; then
+        echo "Cheatsheet needs: ${missing[*]} (install with: sudo dnf install fzf sqlite)" >&2
+        read -r -p "Press Enter to close. " _ || true
+        exit 1
+    fi
+
+    if [ ! -f "$db" ]; then
+        echo "Cheatsheet database not found: $db" >&2
+        echo "Build it with:  $script_dir/build-cheatsheet-db.sh" >&2
+        read -r -p "Press Enter to close. " _ || true
+        exit 1
+    fi
+
+    # The fzf stages below use `|| true` (fzf's Esc exits non-zero), which would
+    # also hide a broken DB. So check the DB once here, where errors can still show.
+    if ! sqlite3 -readonly "$db" 'SELECT COUNT(*) FROM entries;' >/dev/null 2>&1; then
+        echo "Cannot read the cheatsheet database: $db" >&2
+        echo "Rebuild it with:  $script_dir/build-cheatsheet-db.sh" >&2
+        read -r -p "Press Enter to close. " _ || true
+        exit 1
+    fi
+
+    local tool out key
+    while true; do
+        tool=$(pick_tool)
+        [ -n "$tool" ] || exit 0
+
+        out=$(list_entries "$tool" | fzf --layout=reverse --height=100% --border=rounded \
+                --info=inline-right --delimiter=$'\t' --with-nth=2.. "$(fzf_colors)" \
+                --prompt="$tool> " --header='Ctrl-B tools  ·  Alt-P preview  ·  Esc quit' \
+                --expect=ctrl-b --bind 'enter:ignore' --bind 'alt-p:toggle-preview' \
+                --preview "$(printf '%q' "$self") --preview {1}" --preview-window='right:50%:wrap') || true
+
+        key=$(printf '%s\n' "$out" | head -n1)
+        [ "$key" = "ctrl-b" ] || exit 0
+    done
+}
+
+main "$@"
