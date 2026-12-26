@@ -31,6 +31,6 @@ pct=$(awk '{printf "%.0f", $2 * 100}' <<<"$out")
 [ -n "$pct" ] || pct=0
 case "$out" in *MUTED*) pct=0; kind="${kind}-muted" ;; esac
 
-qs -c rice ipc call osd show "$kind" "$pct" >/dev/null 2>&1 ||
+qs -c rice ipc call osd display "$kind" "$pct" >/dev/null 2>&1 ||
     notify-send -a osd -h string:x-canonical-private-synchronous:osd \
         -h "int:value:$pct" -t 1200 "${kind}: ${pct}%" 2>/dev/null || true

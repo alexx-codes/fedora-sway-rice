@@ -67,7 +67,6 @@ printf '%s\n' "$err"
 # theme.css, so regenerating colors.css alone changes nothing on screen.
 cp "$RICE/theme/colors.css" "$HOME/.config/waybar/theme.css" 2>/dev/null || true
 cp "$RICE/theme/colors.css" "$HOME/.config/swaync/theme.css" 2>/dev/null || true
-cp "$RICE/theme/swaylock.conf" "$HOME/.config/swaylock/config" 2>/dev/null || true
 cp "$RICE/theme/rofi.rasi" "$HOME/.config/rofi/config.rasi" 2>/dev/null || true
 
 # SIGUSR2 makes waybar reload its CSS in place — no restart, no gap in the bar.

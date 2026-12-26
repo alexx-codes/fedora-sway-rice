@@ -78,8 +78,9 @@ input type:touchpad {
 # Touchscreen: pin touch input to the internal panel so coordinates stay
 # correct when an external monitor extends the layout (unmapped touch is
 # stretched across the whole output arrangement). Tap-to-click etc. need no
-# config — touch acts as a direct pointer. Text entry via touch comes from
-# squeekboard ($mod+o or the bar's keyboard button); see osk.sh.
+# config — touch acts as a direct pointer. There is no on-screen keyboard:
+# squeekboard is not packaged on Fedora 44, so touch-only text entry needs a
+# physical keyboard (or a future wvkbd/source build).
 input type:touch {
     map_to_output eDP-1
     events enabled

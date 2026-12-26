@@ -3,6 +3,7 @@
 Description=Sway Notification Center
 PartOf=graphical-session.target
 After=graphical-session.target
+OnFailure=notify-failure@%n.service
 
 [Service]
 Type=dbus

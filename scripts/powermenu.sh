@@ -16,7 +16,7 @@ choice=$(printf '%s\n' \
     | rofi -dmenu -i -p "power" -l 5) || exit 0
 
 case "$choice" in
-    *Lock)     swaylock -f ;;
+    *Lock)     ~/.config/rice/scripts/lock.sh ;;
     *Logout)   swaymsg exit ;;
     *Suspend)  systemctl suspend ;;
     *Reboot)   systemctl reboot ;;

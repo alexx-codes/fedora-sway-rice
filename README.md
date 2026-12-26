@@ -32,7 +32,7 @@ that keeps git the single source of truth and every change diffable.
 | Widgets | Quickshell (COPR) | power menu, volume/brightness OSD, keybind popup — IPC-driven, rofi fallbacks |
 | Launcher | rofi-wayland | official repo; also the dmenu backend for the clipboard, power menu and cheatsheet fallbacks |
 | Notifications | SwayNotificationCenter | daemon + control center in one official package (chosen over mako for the panel) |
-| Lock | swaylock | plain swaylock over swaylock-effects: the fork only lives in stale personal COPRs |
+| Lock | hyprlock (COPR `dtutila/hyprland`), swaylock fallback | hyprlock gets the blurred wallpaper + clock/date the reference design needs (Catppuccin Mocha, matched to the SilentSDDM greeter); swaylock is the base-package fallback when the COPR lags. Both via `scripts/lock.sh` |
 | Idle | swayidle | lock 10 min, screen off 15 min, lock-before-sleep |
 | Tiling | autotiling (pipx) | alternates the split direction by window shape; a systemd user unit, not an `exec_always` |
 | Wallpaper | swaybg (swww optional) | static; no animated transition needed without a theme toggle |
@@ -44,13 +44,15 @@ that keeps git the single source of truth and every change diffable.
 | Polkit | polkit-gnome (or lxqt) | GUI privilege prompts (virt-manager) |
 | Prompt | starship | cosmetic; follows terminal palette |
 
-The only third-party repo is COPR `errornointernet/quickshell` (opt-in
-prompt during install).
+Two third-party repos, each behind its own opt-in prompt during install:
+COPR `errornointernet/quickshell` (the shell/widget layer) and COPR
+`dtutila/hyprland` (hyprlock, the preferred screen locker — swaylock from
+Fedora proper is the fallback).
 
 ## Theme
 
 One palette, defined once in `theme/colors.env`. `scripts/theme-gen.py` derives
-every app's colors from it — kitty, waybar, sway borders, swaync, rofi, swaylock,
+every app's colors from it — kitty, waybar, sway borders, swaync, rofi,
 quickshell, qt6ct — and **refuses to generate anything unreadable**: body text
 must clear 7:1 contrast and every text-bearing accent 3:1. That gate is not
 decoration; it rejected five colors during an earlier build, and a deliberately
@@ -59,8 +61,10 @@ grim palette is exactly where contrast quietly slips.
 ```
 theme/colors.env  ->  scripts/theme-gen.py  ->  theme/{kitty.conf, colors.css,
                           (WCAG gate)            sway-colors.conf, rofi.rasi,
-                                                 swaylock.conf, quickshell.json,
-                                                 qt6ct-colors.conf}
+                                                 quickshell.json, qt6ct-colors.conf}
+
+(the lock screen is hyprlock, config/hypr/hyprlock.conf — a fixed Catppuccin
+ Mocha palette, not derived from colors.env)
 ```
 
 To change a color: edit `theme/colors.env`, run `./scripts/theme-gen.py`, then

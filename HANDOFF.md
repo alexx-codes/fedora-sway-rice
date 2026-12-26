@@ -138,13 +138,15 @@ module (which execs `swaync-client -swb`) will be blank for the same reason.
 ### 2.2 Drag-to-move/resize windows
 User wants Hyprland-style behavior: drag a window and have the layout resize around it.
 
-**Check first — this may be a one-line config addition, not a feature build.**
-`grep -n "floating_modifier"` currently returns nothing. Sway supports this natively:
-```
-floating_modifier $mod normal
-```
-With that set: `$mod`+left-drag moves a window (retiling the tree),
-`$mod`+right-drag resizes live. Test this before building anything custom.
+**Done — nothing to do here (verified 2026-08-31).** `config/sway/config:99` already
+carries `floating_modifier $mod normal` (present since the initial commit `c16dfa3`),
+and `tiling_drag` is left at its sway default (enabled). So in the running session:
+- `$mod`+left-drag moves a window — retiling the tree for tiled windows
+- `$mod`+right-drag resizes live
+
+Compositor is **vanilla Sway 1.11**, not SwayFX, so the drag is instantaneous with no
+animation — that is expected, the smooth-drag animation is a SwayFX-only feature and
+SwayFX is not installed. No further config change needed.
 
 ---
 
@@ -205,7 +207,7 @@ everywhere"; that header needs rewriting along with the rules.
 | center | `group/media` | circular album art + mpris track |
 | right | `group/sysload` | cpu, memory, temperature, net down, disk |
 | right | `group/io` | volume, battery |
-| right | `group/controls` | power-profiles, idle-inhibitor, osk |
+| right | `group/controls` | power-profiles, idle-inhibitor |
 | right | `group/time` | date + time |
 | right | `custom/notification` | the round button (swaync; right-click = powermenu) |
 
@@ -222,10 +224,15 @@ everywhere"; that header needs rewriting along with the rules.
   behind one icon; the reference shows all of them. The restrained polling intervals
   that commit introduced are kept, so cost does not regress with the layout.
 - **Kept despite not being in the reference:** power-profiles-daemon, idle-inhibitor,
-  the swaync panel, `systemd-failed-units` (already `hide-on-ok`, so invisible while
-  healthy) and `custom/osk` (the one control that must be reachable by touch alone).
+  the swaync panel.
 - **Dropped:** `sway/mode`, `sway/scratchpad`, `privacy`, `custom/vms`, `backlight`,
   and **`tray`** — tray is the one removal that will be noticed daily.
+- **Later removed** (2026-08-30): `custom/osk` — squeekboard isn't packaged on
+  Fedora 44, so the button and its `$mod+o` bind drove a service that only
+  restart-looped. `systemd-failed-units` — its red pill was only ever lit by that
+  loop, and a click ran a terminal that closed instantly. Failed `--user` units
+  now raise a desktop notification via systemd `OnFailure=` instead
+  (`systemd/notify-failure@.service`, `scripts/notify-unit-failure.sh`).
 
 **Testing note:** the bar is previewed on a separate CachyOS/Hyprland machine by
 swapping `sway/*` modules for `hyprland/*` into a scratchpad copy. Nothing in that

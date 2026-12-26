@@ -8,8 +8,10 @@
 #
 # Principles baked in:
 #   * Fedora/dnf only; systemd user services for everything supervised.
-#   * The only third-party repo is COPR errornointernet/quickshell, and it is
-#     prompted for explicitly. Everything else comes from Fedora proper.
+#   * Two third-party repos, each prompted for explicitly: COPR
+#     errornointernet/quickshell (widgets) and COPR dtutila/hyprland
+#     (hyprlock; swaylock is the fallback). Everything else comes from Fedora
+#     proper.
 #   * Nothing is deleted: existing configs are moved to <name>.bak-<epoch>.
 #   * No hardcoded usernames: repo files use __HOME__ where an absolute path
 #     is unavoidable; it is substituted with your real $HOME at deploy time.
@@ -73,8 +75,9 @@ install_packages() {
 
     # Resolve each entry to a name this Fedora release actually ships. Names
     # move between releases (fontawesome-fonts -> fontawesome4-fonts) and some
-    # packages are simply absent (squeekboard on F44), which dnf reports as a
-    # bare "No match for argument" that is easy to miss in a wall of output.
+    # optional packages are simply absent on a given release, which dnf
+    # reports as a bare "No match for argument" that is easy to miss in a
+    # wall of output.
     local resolved=() unavailable=() entry name found
     for entry in "${pkgs[@]}"; do
         found=""
@@ -153,6 +156,45 @@ install_packages() {
         else
             warn "skipped quickshell — power menu/OSD/cheatsheet use rofi fallbacks"
         fi
+    fi
+
+    # ------------------------------------------------------------ COPR
+    # hyprlock: the preferred screen locker (config/hypr/hyprlock.conf,
+    # Catppuccin Mocha — blurred wallpaper + clock the reference design needs).
+    # No official Fedora package. solopasha/hyprland (the usual Hyprland COPR)
+    # had no Fedora 44 build at the time this was wired; dtutila/hyprland does,
+    # and ships tagged releases. It speaks ext-session-lock-v1, so no Hyprland
+    # at runtime — hyprlock + hyprlang + hyprutils + hyprgraphics, nothing else.
+    # If this is skipped, scripts/lock.sh falls back to swaylock (a base
+    # package) — the screen still locks, just without the blur/clock.
+    say "hyprlock (COPR dtutila/hyprland)"
+    if command -v hyprlock >/dev/null 2>&1; then
+        ok "hyprlock already installed"
+    else
+        echo "hyprlock has no official Fedora package. Enabling the COPR is a"
+        echo "trust decision: dtutila/hyprland packages the Hyprland stack for"
+        echo "Fedora 44. Note: after a major Fedora/Hyprland bump this can lag —"
+        echo "lock.sh falls back to swaylock until it rebuilds."
+        read -r -p "Enable COPR dtutila/hyprland and install hyprlock? [y/N] " ans
+        if [[ "$ans" =~ ^[Yy] ]]; then
+            sudo dnf copr enable -y dtutila/hyprland \
+                && sudo dnf install -y hyprlock \
+                && ok "hyprlock installed" \
+                || warn "hyprlock install failed — lock.sh will use the swaylock fallback"
+        else
+            warn "skipped hyprlock — lock.sh will use the swaylock fallback (no blur/clock)"
+        fi
+    fi
+
+    # hyprlock authenticates through PAM; the COPR package ships
+    # /etc/pam.d/hyprlock. If it is missing (older package), fall back to the
+    # system login stack so unlock still works.
+    if command -v hyprlock >/dev/null 2>&1 && [ ! -f /etc/pam.d/hyprlock ]; then
+        warn "/etc/pam.d/hyprlock missing — installing a minimal drop-in (uses system-auth)"
+        printf 'auth include login\naccount include login\npassword include login\nsession include login\n' \
+            | sudo tee /etc/pam.d/hyprlock >/dev/null \
+            && ok "created /etc/pam.d/hyprlock" \
+            || warn "could not create /etc/pam.d/hyprlock — unlock may fail"
     fi
 
     # ------------------------------------------------------------ autotiling
@@ -311,6 +353,9 @@ deploy_configs() {
     fi
     deploy_tree "$repo/config/quickshell" "$cfg/quickshell"
     deploy_tree "$repo/config/environment.d" "$cfg/environment.d"
+    # hyprlock config (screen locker; reached only through scripts/lock.sh).
+    # Not backed up — the rice owns this file; hyprlock has no other user here.
+    deploy_tree "$repo/config/hypr" "$cfg/hypr"
     sed "s|__HOME__|$HOME|g" "$repo/config/starship.toml" > "$cfg/starship.toml"
 
     # The rice dir: themes, scripts, keybinds source of truth, wallpapers
@@ -358,6 +403,10 @@ deploy_configs() {
     # verify.sh --fix runs from the deployed copy too, so it needs the manifest
     cp "$repo/packages.tsv" "$cfg/rice/packages.tsv"
 
+    # kanshi reads ~/.config/kanshi/config directly (no rice wrapper config)
+    mkdir -p "$cfg/kanshi"
+    cp "$repo/config/kanshi/config" "$cfg/kanshi/config"
+
     mkdir -p "$cfg/rice/wallpapers"
     local found_night=""
     for ext in jpg jpeg png; do
@@ -372,10 +421,10 @@ deploy_configs() {
         [ -f "$w" ] && cp "$w" "$cfg/rice/wallpapers/"
     done
 
-    # swaylock reads a plain file; point it through the active-theme symlink
-    mkdir -p "$cfg/swaylock"
-    backup "$cfg/swaylock/config"
-    cp "$cfg/rice/theme/swaylock.conf" "$cfg/swaylock/config"
+    # The screen locker is hyprlock (config/hypr/hyprlock.conf, deployed above).
+    # It reads the wallpaper straight from ~/.config/rice/wallpapers/current-lock
+    # and its palette is fixed Catppuccin Mocha, so nothing theme-generated
+    # needs to land for it.
 
     # waybar/swaync import a relative theme.css; make it a symlink into active/
     cp "$cfg/rice/theme/colors.css" "$cfg/waybar/theme.css"
@@ -438,7 +487,7 @@ EOF
         > "$HOME/.local/share/wayland-sessions/sway-rice.desktop"
     ok "session entry installed — pick 'Sway (rice)' at the login screen"
 
-    # Wallpaper links, which swaylock and the wallpaper daemon both read.
+    # Wallpaper links, which hyprlock and the wallpaper daemon both read.
     if [ ! -e "$cfg/rice/wallpapers/current" ]; then
         local wallname wallfile ext
         wallname=$(sed -n 's/^WALLPAPER=//p' "$cfg/rice/theme/colors.env" 2>/dev/null)
@@ -471,7 +520,9 @@ deploy_services() {
     say "Installing systemd user services"
     local unitdir="$HOME/.config/systemd/user"
     mkdir -p "$unitdir"
-    cp "$repo"/systemd/*.service "$unitdir/"
+    # *.timer too: battery-watch.timer is enabled below, so copying only
+    # *.service left it undeployed and took the whole step down with it.
+    cp "$repo"/systemd/*.service "$repo"/systemd/*.timer "$unitdir/"
 
     # sway-session.target normally comes from Fedora's sway-systemd package;
     # provide a minimal fallback only if it's missing entirely.
@@ -486,14 +537,26 @@ EOF
         warn "sway-session.target not provided by sway-systemd; installed a fallback"
     fi
 
+    # A previous revision shipped and enabled squeekboard.service; the binary
+    # doesn't exist on Fedora 44, so left behind it just restart-loops and
+    # trips every failed-unit check. Prune it on upgrade.
+    if [ -e "$unitdir/squeekboard.service" ]; then
+        systemctl --user disable --now squeekboard.service 2>/dev/null || true
+        rm -f "$unitdir/squeekboard.service"
+        systemctl --user reset-failed squeekboard.service 2>/dev/null || true
+        warn "removed stale squeekboard.service (not packaged on Fedora 44)"
+    fi
+
     systemctl --user daemon-reload
     systemctl --user enable \
         waybar.service swaync.service swayidle.service quickshell.service \
         autotiling.service \
         wallpaper-daemon.service wallpaper-set.service polkit-agent.service \
-        cliphist-text.service cliphist-image.service squeekboard.service \
-        battery-watch.timer 2>/dev/null \
-        && ok "user services enabled (they start with sway-session.target)"
+        cliphist-text.service cliphist-image.service \
+        kanshi.service \
+        battery-watch.timer \
+        && ok "user services enabled (they start with sway-session.target)" \
+        || { err "systemctl --user enable failed (see above)"; return 1; }
 }
 
 configure_lid() {
@@ -563,9 +626,20 @@ reload_sway_if_running() {
     fi
 }
 
+reload_bar_if_running() {
+    # `swaymsg reload` above does NOT touch waybar — it is a systemd user
+    # service, not exec'd by sway — so a redeployed config.jsonc (on-click,
+    # signal, module list) would sit stale in the running bar until the next
+    # login. Same "silently does nothing" trap as the sway reload above.
+    # try-restart is a no-op when the unit isn't running (fresh install).
+    if systemctl --user try-restart waybar.service 2>/dev/null; then
+        ok "waybar restarted — the new bar config is live now"
+    fi
+}
+
 case "$mode" in
-    --configs-only)  deploy_configs; deploy_services; reload_sway_if_running ;;
+    --configs-only)  deploy_configs; deploy_services; reload_sway_if_running; reload_bar_if_running ;;
     --packages-only) install_packages ;;
-    full|--full)     install_packages; deploy_configs; deploy_services; configure_lid; post_setup; reload_sway_if_running ;;
+    full|--full)     install_packages; deploy_configs; deploy_services; configure_lid; post_setup; reload_sway_if_running; reload_bar_if_running ;;
     *) echo "usage: install.sh [--configs-only|--packages-only]"; exit 2 ;;
 esac

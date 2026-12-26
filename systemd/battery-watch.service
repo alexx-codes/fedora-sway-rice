@@ -2,6 +2,7 @@
 [Unit]
 Description=Low-battery notification check
 PartOf=graphical-session.target
+OnFailure=notify-failure@%n.service
 
 [Service]
 Type=oneshot

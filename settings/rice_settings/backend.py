@@ -264,8 +264,13 @@ def wallpaper_dir() -> Path:
     env = os.environ.get("RICE_WALLPAPER_DIR")
     if env:
         return Path(env).expanduser()
-    pics = HOME / "Pictures" / "wallpapers"
-    return pics if pics.is_dir() else RICE / "wallpapers"
+    # Wallpaper library lives in the rice folder now. The older locations
+    # stay as fallbacks so a moved or missing folder degrades, not empties.
+    for d in (HOME / "sway_rice" / "wallpapers",
+              HOME / "Pictures" / "wallpapers"):
+        if d.is_dir():
+            return d
+    return RICE / "wallpapers"
 
 
 def list_wallpapers() -> list[Path]:

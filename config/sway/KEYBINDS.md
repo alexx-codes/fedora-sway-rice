@@ -20,7 +20,7 @@
 | `$mod+v` | Split vertically: next window opens below |
 | `$mod+s` | Stacking layout (windows pile up, titles visible) |
 | `$mod+w` | Tabbed layout (windows become tabs) |
-| `$mod+e` | Back to normal split layout |
+| `$mod+t` | Back to normal split layout |
 | `$mod+r` | Enter resize mode (h/j/k/l or arrows resize, Esc exits) |
 | `$mod+Shift+minus` | Send the focused window to the scratchpad |
 | `$mod+minus` | Show / cycle / hide scratchpad windows |
@@ -46,9 +46,9 @@
 | `$mod+b` | Open your default browser (whatever xdg-settings reports) |
 | `$mod+Shift+v` | Jump to workspace 4 and launch/focus virt-manager |
 | `$mod+Shift+s` | Open the Settings app (theme, wallpaper, display, keys, system info) |
+| `$mod+e` | Open the file manager (yazi, in kitty) |
 | `$mod+p` | Clipboard history picker (cliphist via rofi) |
 | `$mod+n` | Toggle the notification / control center panel |
-| `$mod+o` | Toggle the on-screen keyboard (squeekboard, for touch) |
 
 ## Media & brightness
 
@@ -129,4 +129,4 @@ silently, so a missing package or permission problem says so.
   logout is one of its options, so you can't fat-finger your session away.
 - Media/brightness keys carry `--locked`, so they keep working on the lock screen.
 - The theme toggle (`$mod+Shift+t`) switches kitty, Waybar, Quickshell, GTK, Qt,
-  swaync, rofi, swaylock and the wallpaper in one atomic step.
+  swaync, rofi and the wallpaper in one atomic step.

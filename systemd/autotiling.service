@@ -9,6 +9,7 @@ Documentation=https://github.com/nwg-piotr/autotiling
 PartOf=graphical-session.target
 After=graphical-session.target
 ConditionPathIsExecutable=%h/.local/bin/autotiling
+OnFailure=notify-failure@%n.service
 
 [Service]
 Type=simple

@@ -7,9 +7,9 @@
 //
 // Polling stays restrained. An earlier revision woke the bar ~91 times a
 // minute; the intervals below are roughly a third of that. Modules that are
-// event-driven rather than polled (mpris, privacy, idle_inhibitor,
-// power-profiles-daemon, systemd-failed-units) cost nothing to keep visible.
-// The hover-drawer that used to hide the load modules is gone — they are all
+// event-driven rather than polled (custom/media via playerctl --follow,
+// idle_inhibitor, power-profiles-daemon) cost nothing to keep visible. The
+// hover-drawer that used to hide the load modules is gone — they are all
 // visible now — but its intervals are kept, so the layout change does not
 // quietly bring the polling cost back.
 //
@@ -28,7 +28,6 @@
     "modules-left": ["group/link", "sway/workspaces", "sway/window"],
     "modules-center": ["group/media"],
     "modules-right": [
-        "systemd-failed-units",
         "group/sysload",
         "group/io",
         "group/controls",
@@ -44,7 +43,7 @@
 
     "group/media": {
         "orientation": "horizontal",
-        "modules": ["image#albumart", "mpris"]
+        "modules": ["image#albumart", "custom/media"]
     },
 
     "group/sysload": {
@@ -59,7 +58,7 @@
 
     "group/controls": {
         "orientation": "horizontal",
-        "modules": ["power-profiles-daemon", "idle_inhibitor", "custom/osk"]
+        "modules": ["power-profiles-daemon", "idle_inhibitor"]
     },
 
     "group/time": {
@@ -90,7 +89,11 @@
         "tooltip-format-ethernet": "{ifname}\n{ipaddr}/{cidr} via {gwaddr}",
         "tooltip-format-disconnected": "offline",
         "interval": 15,
-        "on-click": "kitty -e nmtui"
+        // connect-wifi.sh sends SIGRTMIN+8 after a connect/disconnect so the
+        // icon repaints at once instead of waiting out the 15s poll.
+        "signal": 8,
+        "on-click": "~/.config/rice/scripts/connect-wifi.sh",
+        "on-click-right": "kitty -e nmtui"
     },
 
     "sway/workspaces": {
@@ -118,12 +121,19 @@
         "tooltip": false
     },
 
-    "mpris": {
-        // Event-driven over D-Bus — no polling cost for the text itself.
-        "format": "{artist} - {title}",
-        "format-paused": "{artist} - {title}",
+    "custom/media": {
+        // Was the built-in "mpris" module. That module segfaults waybar
+        // 0.15.0 (Fedora 44) every time a player stops — onPlayerStop() calls
+        // Gtk::Widget::set_visible from the playerctl D-Bus callback thread.
+        // Fixed on waybar master (issue #5124), unreleased. Until a fixed
+        // package ships, follow-media.sh feeds the same text from
+        // `playerctl --follow` (still event-driven, no polling) and prints
+        // {"text":""} when no player runs, so the island disappears cleanly.
+        "exec": "~/.config/rice/scripts/follow-media.sh",
+        "return-type": "json",
+        "escape": true,
+        "format": "{}",
         "max-length": 42,
-        "tooltip-format": "{player} — {status}\n{artist}\n{title}\n{album}",
         "on-click": "playerctl play-pause",
         "on-click-right": "playerctl next",
         "on-scroll-up": "playerctl next",
@@ -131,18 +141,11 @@
     },
 
     // ---- right ----------------------------------------------------------
-    "systemd-failed-units": {
-        // hide-on-ok means this renders nothing while everything is healthy,
-        // so it costs no space in the layout. This rice runs ~10 systemd user
-        // services and a dead one is otherwise invisible until you notice the
-        // symptom — which is exactly how the notification panel failed.
-        "hide-on-ok": true,
-        "format": "󰀦 {nr_failed}",
-        "format-ok": "",
-        "system": false,
-        "user": true,
-        "on-click": "kitty -e systemctl --user --failed"
-    },
+    // A failed systemd --user unit used to surface here as a red pill. It now
+    // raises a desktop notification instead (systemd OnFailure= ->
+    // notify-failure@.service -> scripts/notify-unit-failure.sh), so a dead
+    // service interrupts you once rather than sitting as a glyph you learn to
+    // ignore — and the bar keeps its fixed island layout.
 
     "cpu": {
         "format": "󰻠 {usage}%",
@@ -225,14 +228,6 @@
         "format-icons": { "activated": "󰅶", "deactivated": "󰛊" },
         "tooltip-format-activated": "Idle inhibited — screen will not lock",
         "tooltip-format-deactivated": "Idle normal"
-    },
-
-    "custom/osk": {
-        // The one control that must be reachable by touch alone — a keybind
-        // cannot summon a keyboard when there is no keyboard.
-        "format": "󰌌",
-        "tooltip": false,
-        "on-click": "~/.config/rice/scripts/osk.sh"
     },
 
     "clock#date": {

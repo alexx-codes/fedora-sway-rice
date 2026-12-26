@@ -31,7 +31,9 @@ if [ "$((10#$temp))" -lt 1000 ] || [ "$((10#$temp))" -gt 6500 ] || [ "$sunset" =
 fi
 temp=$((10#$temp))
 
-args=(-t "$temp" -T 6500 -S "$sunrise" -s "$sunset")
+# wlsunset needs high temp strictly above low temp, so 6500 night (= no change) uses 6501 by day.
+high=6500; [ "$temp" -ge "$high" ] && high=$((temp + 1))
+args=(-t "$temp" -T "$high" -S "$sunrise" -s "$sunset")
 
 if [ "${1:-}" = "--print" ]; then
     printf 'wlsunset'; printf ' %q' "${args[@]}"; printf '\n'

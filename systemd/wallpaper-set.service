@@ -4,6 +4,7 @@ Description=Apply current wallpaper
 PartOf=graphical-session.target
 After=wallpaper-daemon.service
 Wants=wallpaper-daemon.service
+OnFailure=notify-failure@%n.service
 
 [Service]
 Type=oneshot

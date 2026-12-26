@@ -3,6 +3,7 @@
 Description=cliphist image watcher
 PartOf=graphical-session.target
 After=graphical-session.target
+OnFailure=notify-failure@%n.service
 
 [Service]
 Type=simple

@@ -1,9 +1,11 @@
-# Waybar status bar. SIGUSR2 (sent by theme-toggle.sh) reloads config+CSS.
+# Waybar status bar. SIGUSR2 (sent by theme-from-wallpaper.sh) reloads
+# config+CSS in place; install.sh does a full `try-restart` after a redeploy.
 [Unit]
 Description=Waybar status bar
 Documentation=https://github.com/Alexays/Waybar/wiki
 PartOf=graphical-session.target
 After=graphical-session.target
+OnFailure=notify-failure@%n.service
 
 [Service]
 Type=simple

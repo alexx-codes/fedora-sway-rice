@@ -16,8 +16,8 @@
 # Facts to keep straight (not lectures, just scope):
 #   * LUKS at boot still needs the passphrase — the reader isn't available
 #     that early. This script changes nothing about disk encryption.
-#   * swaylock authenticates through PAM, and fingerprint-on-swaylock is
-#     commonly broken in practice (the PAM conversation can block on
+#   * hyprlock authenticates through PAM, and fingerprint-on-a-screen-locker
+#     is commonly broken in practice (the PAM conversation can block on
 #     password input so the reader is never polled). Step 5 tests it for
 #     real instead of assuming.
 set -u
@@ -91,9 +91,9 @@ Run these yourself, in this order. Do not skip the last one.
                 — expect a fingerprint prompt; touch the reader.
   b) polkit:    open virt-manager and connect to qemu:///system
                 — the GUI privilege prompt should offer the reader.
-  c) swaylock:  press $mod+Shift+x, then touch the reader WITHOUT typing.
+  c) hyprlock:  press $mod+Shift+x, then touch the reader WITHOUT typing.
                 If nothing happens until you press a key, fingerprint-on-
-                swaylock is broken on this stack — that is a known PAM
+                hyprlock is broken on this stack — that is a known PAM
                 conversation issue, not something to configure around.
                 Report it and unlock with the password; do not assume.
   d) FALLBACK:  lock again and unlock with the PASSWORD ONLY, reader

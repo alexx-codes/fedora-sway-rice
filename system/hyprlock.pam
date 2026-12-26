@@ -1,0 +1,12 @@
+# /etc/pam.d/hyprlock — hyprlock's PAM service. PASSWORD ONLY on purpose.
+# Fingerprint is handled by hyprlock itself (config/hypr/hyprlock.conf,
+# auth { fingerprint }), polled alongside the password box. Keeping pam_fprintd
+# out of this stack is what stops the reader blocking the password prompt.
+# Install (root): sudo install -m 644 system/hyprlock.pam /etc/pam.d/hyprlock
+auth        required      pam_env.so
+auth        required      pam_faildelay.so delay=2000000
+auth        sufficient    pam_unix.so nullok
+auth        required      pam_deny.so
+account     include       system-auth
+password    include       system-auth
+session     include       system-auth

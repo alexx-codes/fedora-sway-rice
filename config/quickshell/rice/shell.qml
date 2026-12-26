@@ -3,7 +3,7 @@
 // Division of labor (confirmed): Waybar owns the bar, swaync owns
 // notifications, rofi owns launching. Quickshell owns only:
 //   * power menu     — `qs -c rice ipc call powermenu toggle`
-//   * volume/brightness OSD — `qs -c rice ipc call osd show <kind> <pct>`
+//   * volume/brightness OSD — `qs -c rice ipc call osd display <kind> <pct>`
 //   * keybind cheatsheet    — `qs -c rice ipc call cheatsheet toggle`
 //   * theme reload          — `qs -c rice ipc call theme reload`
 // Every widget is driven from shell scripts via IPC, so this file has no
@@ -164,7 +164,7 @@ ShellRoot {
 
     IpcHandler {
         target: "osd"
-        function show(kind: string, value: int): void {
+        function display(kind: string, value: int): void {
             root.osdKind = kind;
             root.osdValue = Math.max(0, Math.min(100, value));
             osd.visible = true;

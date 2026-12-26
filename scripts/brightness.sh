@@ -53,6 +53,6 @@ fi
 pct=$(brightnessctl -m 2>/dev/null | awk -F, '{gsub("%","",$4); print $4}')
 [ -n "$pct" ] || pct=0
 
-qs -c rice ipc call osd show brightness "$pct" >/dev/null 2>&1 ||
+qs -c rice ipc call osd display brightness "$pct" >/dev/null 2>&1 ||
     notify-send -a osd -h string:x-canonical-private-synchronous:osd \
         -h "int:value:$pct" -t 1200 "brightness: ${pct}%" 2>/dev/null || true

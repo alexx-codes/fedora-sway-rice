@@ -92,6 +92,15 @@ done
 PATH="$HOME/.cargo/bin:$PATH" command -v qs >/dev/null 2>&1 \
     && pass "quickshell" \
     || warn "quickshell missing (COPR; power menu/OSD/cheatsheet use rofi fallbacks)"
+if command -v hyprlock >/dev/null 2>&1; then
+    [ -f /etc/pam.d/hyprlock ] \
+        && pass "hyprlock (+ PAM)" \
+        || warn "hyprlock installed but /etc/pam.d/hyprlock missing — unlock may fail (re-run ./install.sh)"
+elif command -v swaylock >/dev/null 2>&1; then
+    warn "hyprlock missing (COPR dtutila/hyprland) — lock.sh falls back to swaylock (no blur/clock); run ./install.sh for the full lock screen"
+else
+    fail "no screen locker — install hyprlock (COPR dtutila/hyprland) or swaylock; the screen will NOT lock"
+fi
 
 sect "Is the deployed config actually current?"
 # The single most confusing failure mode: you pull new commits, nothing
@@ -177,15 +186,15 @@ sect "Waybar module support"
 if command -v waybar >/dev/null 2>&1; then
     _wv=$(waybar --version 2>/dev/null | head -1 | grep -oE '[0-9]+\.[0-9]+' | head -1)
     if [ -n "$_wv" ]; then
-        # privacy, systemd-failed-units and power-profiles-daemon all landed
-        # in 0.10. Waybar disables an unknown module and carries on rather
-        # than refusing to start, so an older version degrades, not breaks.
+        # mpris, power-profiles-daemon and idle_inhibitor all landed by 0.10.
+        # Waybar disables an unknown module and carries on rather than refusing
+        # to start, so an older version degrades, not breaks.
         _maj=${_wv%%.*}; _min=${_wv#*.}
         if [ "$_maj" -gt 0 ] || [ "$_min" -ge 10 ] 2>/dev/null; then
-            pass "waybar $_wv (privacy, systemd-failed-units, power-profiles all supported)"
+            pass "waybar $_wv (mpris, power-profiles, idle_inhibitor all supported)"
         else
-            warn "waybar $_wv is older than 0.10 — privacy, systemd-failed-units and"
-            warn "  power-profiles-daemon will be disabled by waybar; the rest still works"
+            warn "waybar $_wv is older than 0.10 — mpris, power-profiles-daemon and"
+            warn "  idle_inhibitor will be disabled by waybar; the rest still works"
         fi
     else
         warn "could not read the waybar version"
@@ -261,6 +270,14 @@ if [ -n "${WAYLAND_DISPLAY:-}" ] && [ "${XDG_CURRENT_DESKTOP:-}" = "sway" ]; the
             || warn "$u.service not running (systemctl --user status $u)"
     done
 fi
+# Failed --user units surface as a desktop notification, not a waybar glyph.
+if [ -f "$HOME/.config/systemd/user/notify-failure@.service" ]; then
+    pass "notify-failure@.service present (OnFailure= -> notify-unit-failure.sh)"
+else
+    warn "notify-failure@.service missing — failed units won't notify (install.sh deploys it)"
+fi
+_nf=$(systemctl --user --failed --no-legend --no-pager 2>/dev/null | awk '{print $1}' | paste -sd' ' -)
+[ -n "$_nf" ] && warn "failed --user units right now: $_nf"
 
 sect "Sway config validity (including included files)"
 if [ -x "$RICE_REPO/scripts/validate-config.sh" ] && command -v sway >/dev/null 2>&1; then
@@ -323,16 +340,12 @@ if [ -n "${WAYLAND_DISPLAY:-}" ] && command -v jq >/dev/null 2>&1; then
     npointer=$(swaymsg -t get_inputs 2>/dev/null | jq '[.[] | select(.type=="pointer")] | length')
     [ "${npointer:-0}" -gt 0 ] && pass "pointer devices: $npointer (TrackPoint scroll config applies to these)"
 fi
-if command -v squeekboard >/dev/null 2>&1; then
-    pass "squeekboard (on-screen keyboard) installed"
-    systemctl --user is-enabled squeekboard.service >/dev/null 2>&1 \
-        && pass "squeekboard.service enabled" \
-        || warn "squeekboard.service not enabled"
-else
-    fail "squeekboard not installed — no text entry path without a physical keyboard"
+if [ -e "$HOME/.config/systemd/user/squeekboard.service" ]; then
+    warn "stale squeekboard.service present — run install.sh (or: systemctl --user disable --now squeekboard.service && rm ~/.config/systemd/user/squeekboard.service)"
 fi
-warn "reminder: no OSK can type into swaylock (exclusive keyboard grab)."
-warn "  touch-only unlock = fingerprint; keep the password fallback working."
+warn "no on-screen keyboard: squeekboard is not packaged on Fedora 44."
+warn "  touch-only text entry (incl. hyprlock) needs a physical keyboard;"
+warn "  touch-only unlock = fingerprint. Keep the password fallback working."
 
 sect "Lid / power management"
 if [ -f /etc/systemd/logind.conf.d/10-sway-rice-lid.conf ]; then

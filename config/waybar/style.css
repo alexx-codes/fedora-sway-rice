@@ -39,7 +39,6 @@ window#waybar.hidden { opacity: 0.0; }
 #io,
 #controls,
 #time,
-#systemd-failed-units,
 #custom-notification {
     background: @pill;
     /* Larger than any plausible height, so the ends stay circular whatever
@@ -63,8 +62,8 @@ window#waybar.hidden { opacity: 0.0; }
 #bluetooth, #network,
 #cpu, #memory, #temperature, #disk,
 #pulseaudio, #battery,
-#power-profiles-daemon, #idle_inhibitor, #custom-osk,
-#clock, #mpris, #image {
+#power-profiles-daemon, #idle_inhibitor,
+#clock, #custom-media, #image {
     background: transparent;
     padding: 0 6px;
 }
@@ -130,36 +129,48 @@ window#waybar.empty #window {
 }
 
 /* ---- centre ----------------------------------------------------------- */
-/* The media island is the one group whose children BOTH vanish — no player
- * means no art and no text. A group paints its own padding regardless, which
- * left a stray 20px pill floating mid-bar with nothing in it. So the two
- * children carry the pill between them instead, each rounded on its outer
- * edge only: together they read as one stadium, and separately they are
- * nothing at all. */
+/* The media island vanishes entirely with no player — no art, no text, and
+ * (this is the part that kept going wrong) no leftover surface. Earlier the
+ * pill was split across the two children, each rounded on its outer edge.
+ * But waybar keeps the image widget alive with an empty pixbuf when nothing
+ * plays: a 0-content box with `background: @pill` and a rounded edge still
+ * paints a 1px sliver, and it sat dead centre of the bar.
+ *
+ * Fix: #custom-media carries the whole stadium on its own and is the only
+ * thing with a surface. #image is transparent — when idle it paints nothing
+ * at all; when playing it tucks into the pill's left end via a negative
+ * margin so the art still reads as inset in the island. follow-media.sh
+ * prints {"text":""} with no player, so #custom-media collapses on its own. */
 #media {
     background: transparent;
     padding: 0;
     margin: 2px 0;
 }
 
-/* padding must be ZERO: waybar keeps the image widget alive with no pixbuf,
- * so any padding here paints as a stray sliver of pill when nothing plays.
- * The art's inset from the pill's left edge comes from the rounded corner
- * itself, not from padding. */
 #image {
+    background: transparent;
+    padding: 0;
+    /* Overlaps onto #custom-media's left padding so the art tucks into the
+     * pill's left end and the two read as one stadium. Collapses to nothing
+     * when there is no pixbuf; the small left padding below is all that's
+     * left when a player has no art, which is unremarkable. */
+    margin: 0 -12px 0 0;
+}
+
+#custom-media {
     background: @pill;
-    border-radius: 999px 0 0 999px;
+    border-radius: 999px;
+    padding: 0 14px 0 16px;
+    color: @fg;
+}
+#custom-media.paused { color: @muted; }
+/* Empty text ({"text":""}) already hides the widget; this is belt-and-braces
+ * so a 0-content box can never paint a bare pill mid-transition. */
+#custom-media.empty {
+    background: transparent;
     padding: 0;
     margin: 0;
 }
-
-#mpris {
-    background: @pill;
-    border-radius: 0 999px 999px 0;
-    padding: 0 14px 0 8px;
-    color: @fg;
-}
-#mpris.paused { color: @muted; }
 
 /* ---- right ------------------------------------------------------------ */
 #custom-notification {
@@ -170,7 +181,6 @@ window#waybar.empty #window {
 }
 #custom-notification:hover { color: @fg; }
 
-#custom-osk { color: @muted; }
 #clock { color: @fg; }
 #clock.date { color: @fg-dim; }
 #clock.time { font-weight: bold; }
@@ -179,12 +189,6 @@ window#waybar.empty #window {
 #idle_inhibitor.activated { color: @accent2; }
 #power-profiles-daemon.performance { color: @orange; }
 #power-profiles-daemon.power-saver { color: @green; }
-
-#systemd-failed-units {
-    background: @red;
-    color: @bg;
-    font-weight: bold;
-}
 
 #cpu.warning, #memory.warning, #disk.warning, #battery.warning {
     color: @orange;

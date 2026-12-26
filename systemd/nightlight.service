@@ -7,12 +7,15 @@ Description=Night light (wlsunset)
 PartOf=graphical-session.target
 After=graphical-session.target
 OnFailure=notify-failure@%n.service
+# Stop after 3 failed starts within 60s instead of looping (Nov 9: 9 failures in ~20s).
+StartLimitIntervalSec=60
+StartLimitBurst=3
 
 [Service]
 Type=simple
 ExecStart=%h/.config/rice/scripts/nightlight-run.sh
 Restart=on-failure
-RestartSec=2
+RestartSec=5
 
 [Install]
 WantedBy=sway-session.target

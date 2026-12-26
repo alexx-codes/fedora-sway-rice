@@ -1,0 +1,16 @@
+# kanshi — automatic display profiles (deployed to ~/.config/kanshi/config).
+# Reapplied on every hotplug. Profiles are generic on purpose: no monitor
+# names, so any external display works. Manual control (F7) still wins
+# until the next hotplug. See `man 5 kanshi`.
+
+# Laptop alone: only the internal panel.
+profile undocked {
+    output eDP-1 enable scale 1
+}
+
+# Any external display connected: keep the panel on and enable every other
+# output. Sway places new outputs to the right of existing ones by default.
+profile extended {
+    output eDP-1 enable scale 1
+    ...output "*" enable
+}

@@ -1,0 +1,6 @@
+# libdnf5 actions: snapshot root before and after every dnf transaction.
+# Format: callback:package_filter:direction:options:command
+# Empty filter = run once per transaction. Installed as
+# /etc/dnf/libdnf5-plugins/actions.d/snapper.actions (see system/snapper-dnf.sh).
+pre_transaction::::/usr/local/libexec/snapper-dnf.sh pre
+post_transaction::::/usr/local/libexec/snapper-dnf.sh post

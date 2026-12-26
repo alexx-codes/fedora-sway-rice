@@ -39,10 +39,6 @@ REPO = Path(__file__).resolve().parent.parent
 THEME = REPO / "theme"
 SRC = THEME / "colors.env"
 
-# __HOME__ is substituted with the real $HOME by install.sh at deploy time,
-# so nothing in the repo hardcodes a username.
-LOCK_IMAGE = "__HOME__/.config/rice/wallpapers/current-lock"
-
 # Text must clear this against the background.
 FG_FLOOR = 7.0      # terminal body text
 ACCENT_FLOOR = 3.0  # anything else carrying text
@@ -301,29 +297,6 @@ textbox  {{ text-color: @fg-dim; }}
 """
 
 
-def gen_swaylock(t):
-    a = "ff"
-    inside = t["BG"] + "cc"
-    return "\n".join([
-        "# GENERATED from theme/colors.env by scripts/theme-gen.py",
-        f"image={LOCK_IMAGE}",
-        "scaling=fill", "indicator-radius=100", "indicator-thickness=8",
-        "font=JetBrainsMono Nerd Font",
-        f"color={t['BG']}{a}",
-        f"inside-color={inside}", f"ring-color={t['ACCENT']}{a}",
-        f"line-color={t['BG']}00", f"separator-color={t['BG']}00",
-        f"text-color={t['FG']}{a}", f"key-hl-color={t['ACCENT2']}{a}",
-        f"bs-hl-color={t['RED']}{a}",
-        f"inside-ver-color={inside}", f"ring-ver-color={t['ACCENT2']}{a}",
-        f"text-ver-color={t['FG']}{a}",
-        f"inside-wrong-color={inside}", f"ring-wrong-color={t['RED']}{a}",
-        f"text-wrong-color={t['RED']}{a}",
-        f"inside-clear-color={inside}", f"ring-clear-color={t['GREEN']}{a}",
-        f"text-clear-color={t['FG']}{a}",
-        "ignore-empty-password", "show-failed-attempts",
-    ]) + "\n"
-
-
 def gen_quickshell(t):
     return json.dumps({
         "name": t.get("NAME", "theme"),
@@ -400,7 +373,6 @@ def main():
         "colors.css": gen_css(t),
         "sway-colors.conf": gen_sway(t),
         "rofi.rasi": gen_rofi(t),
-        "swaylock.conf": gen_swaylock(t),
         "quickshell.json": gen_quickshell(t),
         "qt6ct-colors.conf": gen_qt6ct(t),
     }

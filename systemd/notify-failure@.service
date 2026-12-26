@@ -1,0 +1,17 @@
+# Fires a desktop notification when a rice-managed --user unit fails.
+# Pulled in by `OnFailure=notify-failure@%n.service` on the other units; it is
+# never enabled directly. Replaces waybar's old systemd-failed-units pill.
+#
+# CollectMode=inactive-or-failed so a failed run of the notifier itself is
+# garbage-collected instead of lingering as a failed unit (which would be its
+# own kind of noise). No OnFailure= here — nothing should chain off this.
+[Unit]
+Description=Notify that %i failed
+CollectMode=inactive-or-failed
+
+[Service]
+Type=oneshot
+# %i, not %I: the instance is the failing unit's full name (from OnFailure=
+# ...@%n.service). Real unit names here contain '-' (wallpaper-daemon.service),
+# and %I would "unescape" those dashes into slashes.
+ExecStart=%h/.config/rice/scripts/notify-unit-failure.sh %i
