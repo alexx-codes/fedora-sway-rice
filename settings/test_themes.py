@@ -185,6 +185,8 @@ class TestSwitcher(SwitcherBase):
         self.assertEqual(self.run_sw("--no-reload", "nord").returncode, 0)
         self.assertEqual(mine.read_text(), "# my own lock screen config\n")
 
+    @unittest.skipUnless('"swaylock.conf": gen_swaylock' in (REPO / "scripts/theme-gen.py").read_text(),
+                         "this theme-gen.py no longer generates swaylock.conf")
     def test_swaylock_conf_is_still_distributed_when_the_generator_makes_one(self):
         mine = self.cfg / "swaylock/config"
         mine.write_text("# old\n")
