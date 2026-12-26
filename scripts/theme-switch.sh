@@ -61,11 +61,12 @@ list_themes() {
     done
 }
 
-# set_logo <image.jpg> — make this the anime girl fastfetch prints when a
+# set_logo <image.png|jpg> — make this the anime girl fastfetch prints when a
 # terminal opens. fastfetch's kitty-direct hands kitty the FILE PATH and
-# declares it PNG, so a JPG shows up as blank space: the jpg stays the source of
-# truth in the repo and is converted to PNG here (ImageMagick). The fastfetch
-# config is pointed at that one fixed path ONCE (original saved as
+# declares it PNG, so a JPG shows up as blank space: the image in the repo stays
+# the source of truth and is converted to a real PNG here (ImageMagick), keeping
+# any transparency so cut-out characters sit straight on your terminal color.
+# The fastfetch config is pointed at that one fixed path ONCE (original saved as
 # config.jsonc.pre-switcher; your old image is never touched). Only terminals
 # opened after the switch show the new logo. Returns non-zero if it could not.
 set_logo() {
@@ -74,7 +75,7 @@ set_logo() {
     [ -z "$im" ] && command -v convert >/dev/null 2>&1 && im=convert
     [ -f "$logo" ] && [ -f "$ffdir/config.jsonc" ] && [ -n "$im" ] || return 1
     mkdir -p "$ffdir/images"
-    if "$im" "$logo" -strip "PNG24:$ffdir/images/theme-logo.tmp.$$.png" 2>/dev/null; then
+    if "$im" "$logo" -strip "PNG32:$ffdir/images/theme-logo.tmp.$$.png" 2>/dev/null; then
         mv -f "$ffdir/images/theme-logo.tmp.$$.png" "$ffdir/images/theme-logo.png"
         if ! grep -q 'images/theme-logo.png' "$ffdir/config.jsonc"; then
             [ -e "$ffdir/config.jsonc.pre-switcher" ] || cp "$ffdir/config.jsonc" "$ffdir/config.jsonc.pre-switcher" 2>/dev/null || true
@@ -97,25 +98,34 @@ logo_series() {
         *) echo "$1" ;;
     esac
 }
+# logo_file <id> — path of a logo: <id>.png (cut-out) or <id>.jpg, id being a
+# theme slug or more/<name>. Prints nothing if neither exists.
+logo_file() {
+    local base="$RICE/themes/logos/$1" ext
+    for ext in png jpg; do [ -f "$base.$ext" ] && { echo "$base.$ext"; return 0; }; done
+    return 1
+}
+
 list_logos() {
     local f s n name series
     for s in $(slugs); do
-        [ -f "$RICE/themes/logos/$s.jpg" ] || continue
+        logo_file "$s" >/dev/null || continue
         name=$(env_get "$THEMES/$s.env" NAME)
         printf '%s\t%s\n' "$s" "${name:-$s} theme (default)"
     done
-    for f in "$RICE"/themes/logos/more/*.jpg; do
+    for f in "$RICE"/themes/logos/more/*.png "$RICE"/themes/logos/more/*.jpg; do
         [ -f "$f" ] || continue
-        n=$(basename "$f" .jpg); series=$(logo_series "${n%%-*}")
+        n=$(basename "$f"); n="${n%.*}"; series=$(logo_series "${n%%-*}")
         printf 'more/%s\t%s · %s\n' "$n" "$series" "${n#*-}"
     done
 }
 
 apply_logo() { # apply_logo <id>
     local id="$1" f
-    case "$id" in ""|*..*|/*) notify_fail "Logo not applied" "Invalid logo: '$id'"; return 1 ;; esac
-    case "$id" in more/*) f="$RICE/themes/logos/$id.jpg" ;; */*) notify_fail "Logo not applied" "Invalid logo: '$id'"; return 1 ;; *) f="$RICE/themes/logos/$id.jpg" ;; esac
-    [ -f "$f" ] || { notify_fail "Logo not applied" "No such logo: $id"; return 1; }
+    # an id is <name> or more/<name>; the name has no slash and no leading dot
+    local name="${id#more/}"
+    case "$name" in ""|*/*|.*) notify_fail "Logo not applied" "Invalid logo: '$id'"; return 1 ;; esac
+    f=$(logo_file "$id") || { notify_fail "Logo not applied" "No such logo: $id"; return 1; }
     if ! set_logo "$f"; then
         notify_fail "Logo not applied" "needs ImageMagick (magick/convert) and ~/.config/fastfetch/config.jsonc"
         return 1
@@ -192,8 +202,9 @@ apply_theme() { # apply_theme <slug> <reload: 1|0>
         cp "$RICE/theme/kitty.conf" "$CFG/kitty/current-theme.conf" 2>/dev/null || true
     fi
 
-    # Terminal logo for this theme (no themes/logos/<slug>.jpg: no change).
-    set_logo "$RICE/themes/logos/$slug.jpg" || true
+    # Terminal logo for this theme (no themes/logos/<slug>.png|jpg: no change).
+    local logofile
+    if logofile=$(logo_file "$slug"); then set_logo "$logofile" || true; fi
 
     local icons gtk scheme
     icons=$(env_get "$src" ICON_THEME)

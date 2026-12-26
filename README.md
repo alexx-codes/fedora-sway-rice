@@ -83,6 +83,13 @@ different one for now. Switching themes puts that theme's own logo back. Wallpap
 theme are listed in `themes/wallpapers/` (`CREDITS.md`, `MORE.md`); they are installed to the
 folder Settings → Wallpaper lists, never applied automatically.
 
+`$mod+Ctrl+b` runs `scripts/browse-images.py`: a page in your browser where you search Wallhaven
+(wallpapers, SFW only) or Wallhaven/Safebooru (anime art for terminal logos), click a picture and
+it is saved straight into the right folder. A "My images" tab lists everything you added with a
+Remove button (it goes to the Trash). It runs only while you have it open — Quit, Ctrl+C or 30
+minutes idle stops it — and listens on 127.0.0.1 behind a random token. Folders:
+`~/.config/rice/wallpapers/` (wallpapers) and `~/.config/rice/themes/logos/more/` (logos).
+
 **matugen is back, for surfaces only.** `scripts/theme-from-wallpaper.sh` derives
 the surface, text and accent roles from the current wallpaper and merges them onto
 `colors.env`:

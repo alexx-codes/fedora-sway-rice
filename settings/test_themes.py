@@ -113,8 +113,9 @@ class TestSwitcher(SwitcherBase):
         credits = (REPO / "themes/logos/CREDITS.md").read_text()
         for p in THEMES:
             with self.subTest(theme=p.stem):
-                self.assertTrue((REPO / "themes/logos" / f"{p.stem}.jpg").is_file())
-                self.assertIn(f"`{p.stem}.jpg`", credits)
+                logo = next((f for f in (REPO / "themes/logos").glob(f"{p.stem}.*") if f.suffix in (".png", ".jpg")), None)
+                self.assertIsNotNone(logo, "no logo file")
+                self.assertIn(f"`{logo.name}`", credits)
 
     @unittest.skipUnless(shutil.which("magick") or shutil.which("convert"), "ImageMagick needed")
     def test_logo_follows_the_theme_as_png_and_config_is_backed_up_once(self):
@@ -133,7 +134,7 @@ class TestSwitcher(SwitcherBase):
 
     def test_logos_lists_theme_defaults_and_extras(self):
         ids = [l.split("\t")[0] for l in self.run_sw("--logos").stdout.splitlines()]
-        extras = sorted((REPO / "themes/logos/more").glob("*.jpg"))
+        extras = sorted((REPO / "themes/logos/more").glob("*.png"))
         self.assertGreaterEqual(len(extras), 10)
         self.assertEqual(sorted(i for i in ids if i.startswith("more/")),
                          sorted(f"more/{p.stem}" for p in extras))
@@ -143,7 +144,7 @@ class TestSwitcher(SwitcherBase):
     @unittest.skipUnless(shutil.which("magick") or shutil.which("convert"), "ImageMagick needed")
     def test_logo_picker_sets_an_extra_and_theme_switch_restores_default(self):
         logo = self.cfg / "fastfetch/images/theme-logo.png"
-        extra = sorted((REPO / "themes/logos/more").glob("*.jpg"))[0]
+        extra = sorted((REPO / "themes/logos/more").glob("*.png"))[0]
         self.assertEqual(self.run_sw("--logo", f"more/{extra.stem}").returncode, 0)
         picked = logo.read_bytes()
         self.assertTrue(picked.startswith(b"\x89PNG"))
@@ -156,8 +157,25 @@ class TestSwitcher(SwitcherBase):
                 self.assertNotEqual(self.run_sw("--logo", bad).returncode, 0)
         self.assertFalse((self.cfg / "fastfetch/images/theme-logo.png").exists())
 
+    @unittest.skipUnless(shutil.which("magick"), "ImageMagick 7 needed")
+    def test_cutout_transparency_survives_into_the_terminal_logo(self):
+        self.run_sw("--no-reload", "nord")
+        out = self.cfg / "fastfetch/images/theme-logo.png"
+        has_alpha = subprocess.run(["magick", "identify", "-format", "%[opaque]", str(out)],
+                                   capture_output=True, text=True).stdout
+        self.assertEqual(has_alpha, "False", "cut-out logo came out fully opaque")
+
+    @unittest.skipUnless(shutil.which("magick") or shutil.which("convert"), "ImageMagick needed")
+    def test_a_plain_jpg_you_add_yourself_still_works(self):
+        extra = self.rice / "themes/logos/more/mine-1.jpg"
+        subprocess.run([shutil.which("magick") or "convert", "-size", "20x30", "xc:#336699", str(extra)], check=True)
+        ids = [l.split("\t")[0] for l in self.run_sw("--logos").stdout.splitlines()]
+        self.assertIn("more/mine-1", ids)
+        self.assertEqual(self.run_sw("--logo", "more/mine-1").returncode, 0)
+        self.assertTrue((self.cfg / "fastfetch/images/theme-logo.png").read_bytes().startswith(b"\x89PNG"))
+
     def test_theme_without_a_logo_leaves_fastfetch_alone(self):
-        (self.rice / "themes/logos/nord.jpg").unlink()
+        (self.rice / "themes/logos/nord.png").unlink()
         before = self.ff.read_text()
         self.run_sw("--no-reload", "nord")
         self.assertEqual(self.ff.read_text(), before)
