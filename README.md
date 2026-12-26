@@ -100,7 +100,8 @@ click one and it is saved straight into the right folder.
   saved 849 px tall.
   - **Transparent only** (Safebooru): art that already has a transparent background. Plenty for popular
     characters (Miku has hundreds), almost none for Bleach. A transparent source is kept as a PNG.
-  - **Cut out background on add:** removes the background with rembg when you click. Needs a one-time
+  - **Cut out background on add:** on by default once set up, so every logo you click comes out with a
+    transparent background (about 6 s each). Click the pill to turn it off for a session. Needs a one-time
     `scripts/setup-cutout.sh` (a private venv + the anime model, about 800 MB, in
     `~/.local/share/rice/rembg`; delete that folder to undo). Until it is set up the pill is greyed out.
 - **My images tab:** everything you added, with a Remove button (it goes to the Trash).

@@ -403,7 +403,8 @@ def _saved(dest: Path, repo_dir, note: str = "") -> dict:
     return out
 
 
-def add_image(source: str, pid: str, kind: str, label: str, cutout: bool = False) -> dict:
+def add_image(source: str, pid: str, kind: str, label: str, cutout: "bool | None" = None) -> dict:
+    """cutout: True = require background removal, False = never, None = automatic (on when rembg is set up)."""
     url = resolve_full_url(source, pid)
     data = http_get(url)
     ext = Path(urllib.parse.urlparse(url).path).suffix.lower()
@@ -425,8 +426,8 @@ def add_image(source: str, pid: str, kind: str, label: str, cutout: bool = False
     im = have_magick()
     if not im:
         raise ValueError("ImageMagick (magick) is needed to prepare logos")
-    rb = rembg_bin() if cutout else ""
-    if cutout and not rb:
+    rb = rembg_bin() if cutout is not False else ""
+    if cutout is True and not rb:
         raise ValueError("background removal is not set up: run scripts/setup-cutout.sh once")
     LOGO_DIR.mkdir(parents=True, exist_ok=True)
     # ids from different sites can match, so only Safebooru keeps the bare id (older files)
@@ -561,7 +562,7 @@ main{padding:18px 22px 60px;max-width:1700px;margin:0 auto}
 <main><p class=hint id=hint></p><div class=chips id=chips></div><div class=grid id=grid></div><button class=ghost id=more style="display:none">Load more</button></main>
 <div id=toast></div>
 <script>
-const P=new URLSearchParams(location.search),T=P.get('t');let tab='wall',src='wallhaven',page=1,info={},cut=false,cc=false,tt;
+const P=new URLSearchParams(location.search),T=P.get('t');let tab='wall',src='wallhaven',page=1,info={},cut=false,cc=true,tt;
 const $=s=>document.querySelector(s),esc=x=>String(x).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function toast(t,k){const e=$('#toast');e.textContent=t;e.className='show '+(k||'');clearTimeout(tt);tt=setTimeout(()=>e.className='',k==='bad'?7000:4500)}
 async function api(path,body){const r=await fetch(path,{method:'POST',headers:{'X-Token':T,'Content-Type':'application/json'},body:JSON.stringify(body||{})});
@@ -580,7 +581,7 @@ function pills(){$('#srcs').innerHTML=SRC[tab].map(([v,l])=>`<button data-s=${v}
  if(tab==='logo'){any=true;
   if(src==='safebooru'){const b=document.createElement('button');b.className='pill'+(cut?' on':'');b.textContent='Transparent only';b.title='Only art that already has a transparent background';b.onclick=()=>{cut=!cut;pills();search(true)};f.appendChild(b)}
   const c=document.createElement('button');c.className='pill'+(cc&&info.cutout?' on':'')+(info.cutout?'':' off');c.textContent='Cut out background on add';
-  c.title=info.cutout?'Remove the background with rembg when you click Add':'Not set up. Run scripts/setup-cutout.sh once (about 800 MB), then restart this tool.';
+  c.title=info.cutout?'On by default: the background is removed automatically when you click Add. Click to turn off.':'Not set up. Run scripts/setup-cutout.sh once (about 800 MB), then restart this tool.';
   c.onclick=()=>{if(!info.cutout)return toast('Cut-outs need a one-time setup: run scripts/setup-cutout.sh, then restart this tool.','bad');cc=!cc;pills()};f.appendChild(c)}
  $('#sep').style.display=any?'':'none'}
 function hints(){$('#hint').textContent=tab==='mine'?'Everything you added. Remove sends a file to the Trash, so you can restore it.':
@@ -602,8 +603,8 @@ function card(it){const d=document.createElement('div');d.className='card';
  d.innerHTML=`<a class=pg href="${esc(it.page)}" target=_blank rel="noopener noreferrer">↗</a><span class=badge>✓ Added</span><span class=ph><img referrerpolicy=no-referrer src="${esc(it.thumb)}"></span><div class=ov><span>${esc(it.res)}${it.source==='unixporn'?'':' · '+esc(it.source)}</span><b>＋ Add</b></div>${it.title?`<div class=t>${esc(it.title)}</div>`:''}`;
  const im=d.querySelector('img');im.onload=()=>im.classList.add('ld');im.onerror=()=>{im.classList.add('ld');im.alt='preview unavailable'};
  d.querySelector('.pg').onclick=e=>e.stopPropagation();
- d.onclick=async()=>{if(d.classList.contains('done'))return;d.classList.add('busy');toast(cc&&tab==='logo'?'Adding and cutting out the background… (a few seconds)':'Adding…');
-  try{const j=await api('/api/add',{kind:tab,source:it.source,id:it.id,label:$('#q').value,cutout:cc&&tab==='logo'});d.classList.remove('busy','err');d.classList.add('done');
+ d.onclick=async()=>{if(d.classList.contains('done'))return;d.classList.add('busy');toast(cc&&info.cutout&&tab==='logo'?'Adding and cutting out the background… (a few seconds)':'Adding…');
+  try{const j=await api('/api/add',{kind:tab,source:it.source,id:it.id,label:$('#q').value,cutout:tab==='logo'?(cc&&!!info.cutout):undefined});d.classList.remove('busy','err');d.classList.add('done');
    toast((j.note==='already added'?'Already had it: ':'Saved'+(j.note?' ('+j.note+')':'')+': ')+j.saved.join('  +  '),'good');cnt()}
   catch(e){d.classList.remove('busy');d.classList.add('err');toast('Could not add: '+e.message,'bad')}};$('#grid').appendChild(d)}
 async function cnt(){try{const j=await api('/api/mine');$('#mn').textContent=j.wall.length+j.logo.length}catch(e){}}
@@ -701,7 +702,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path == "/api/add":
                 return self._json(200, add_image(str(body.get("source")), str(body.get("id")),
                                                  str(body.get("kind")), str(body.get("label", "")),
-                                                 bool(body.get("cutout"))))
+                                                 body.get("cutout") if isinstance(body.get("cutout"), bool) else None))
             if path == "/api/info":
                 return self._json(200, {"ok": True, "cutout": bool(rembg_bin()), "magick": bool(have_magick())})
             if path == "/api/mine":

@@ -33,6 +33,8 @@ def load(rice: Path, repo: Path | None = None):
     os.environ["RICE_DIR"] = str(rice)
     # never let a test write into the real checkout: no repo copy unless a test asks for one
     os.environ["RICE_REPO"] = str(repo) if repo else ""
+    # a real rembg on this machine must not leak in: tests opt in with a fake one
+    os.environ["RICE_REMBG_VENV"] = str(rice / "no-rembg")
     # ...and never into the real ~/sway_rice/wallpapers either: Settings' folder rule would pick it
     os.environ["RICE_WALLPAPER_DIR"] = str(rice / "wallpapers")
     os.environ["RICE_BROWSE_TRASH"] = "move"  # never touch the real desktop Trash in tests
@@ -558,6 +560,24 @@ class TestMoreSources(Base):
         dims = subprocess.run([self.m.have_magick(), str(out), "-format", "%w %h", "info:"], capture_output=True, text=True).stdout
         self.assertEqual(dims, "283 849")                     # 20x60 figure, trimmed, scaled to 849 tall
         self.assertEqual([p.name for p in out.parent.iterdir()], ["rukia-y5.png"])   # no temp leftovers
+
+    @unittest.skipUnless(shutil.which("magick") or shutil.which("convert"), "ImageMagick needed")
+    def test_cut_out_is_automatic_when_set_up_and_can_be_switched_off(self):
+        os.environ["RICE_REMBG_VENV"] = str(self.tmp / "none")
+        self.fake_rembg()
+        self.m.resolve_full_url = lambda s, i: f"https://files.yande.re/image/{i}.png"
+        self.m.http_get = lambda url, limit=0: PNG
+        j = json.loads(self.req("POST", "/api/add", {"kind": "logo", "source": "yandere", "id": "5", "label": "Rukia"})[1])
+        self.assertEqual((j["file"], j["note"]), ("rukia-y5.png", "cut out"))          # no flag: automatic
+        j = json.loads(self.req("POST", "/api/add", {"kind": "logo", "source": "yandere", "id": "6", "label": "Rukia", "cutout": False})[1])
+        self.assertEqual(j["file"], "rukia-y6.jpg")                                   # switched off: left alone
+
+    @unittest.skipUnless(shutil.which("magick") or shutil.which("convert"), "ImageMagick needed")
+    def test_automatic_without_the_remover_still_just_adds_the_logo(self):
+        self.m.resolve_full_url = lambda s, i: f"https://files.yande.re/image/{i}.png"
+        self.m.http_get = lambda url, limit=0: PNG
+        j = json.loads(self.req("POST", "/api/add", {"kind": "logo", "source": "yandere", "id": "5", "label": "Rukia"})[1])
+        self.assertEqual(j["file"], "rukia-y5.jpg")
 
     def test_cut_out_without_the_remover_says_how_to_set_it_up(self):
         os.environ["RICE_REMBG_VENV"] = str(self.tmp / "none")
