@@ -103,6 +103,18 @@ apply_theme() { # apply_theme <slug> <reload: 1|0>
     cp "$RICE/theme/swaylock.conf" "$CFG/swaylock/config"   2>/dev/null || true
     cp "$RICE/theme/rofi.rasi"    "$CFG/rofi/config.rasi"   2>/dev/null || true
 
+    # kitty: this rice's kitty.conf includes theme/kitty.conf directly, but a
+    # kitty set up with `kitten themes` (or copied from another dotfiles repo)
+    # loads ~/.config/kitty/current-theme.conf instead — in which case the line
+    # above changes nothing. If that file exists it is the one kitty reads, so
+    # overwrite it with the generated colors. The original is kept once as
+    # current-theme.conf.pre-switcher so the first switch is reversible.
+    if [ -f "$CFG/kitty/current-theme.conf" ]; then
+        [ -e "$CFG/kitty/current-theme.conf.pre-switcher" ] \
+            || cp "$CFG/kitty/current-theme.conf" "$CFG/kitty/current-theme.conf.pre-switcher" 2>/dev/null || true
+        cp "$RICE/theme/kitty.conf" "$CFG/kitty/current-theme.conf" 2>/dev/null || true
+    fi
+
     local icons gtk scheme
     icons=$(env_get "$src" ICON_THEME)
     if [ -n "$icons" ] && [ -f "$CFG/qt6ct/qt6ct.conf" ]; then

@@ -68,7 +68,7 @@ To change a color: edit `theme/colors.env`, run `./scripts/theme-gen.py`, then
 symlink — both removed as complexity that earned nothing.
 
 **Switching themes (manual only).** `themes/` holds selectable palettes —
-Ashfall (default), Monochrome (black and white), Gruvbox Dark, Nord. Press
+Ashfall (default), Monochrome (black and white), Gruvbox Dark, Nord, Rosé Pine, Tokyo Night. Press
 `$mod+Shift+t` for a rofi menu; the colors change when you pick one and never
 otherwise. No daemon, timer or autostart. A palette that fails the contrast gate
 is rejected before anything changes, and `install.sh` keeps your pick across

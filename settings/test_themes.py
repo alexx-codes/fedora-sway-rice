@@ -58,8 +58,9 @@ class TestSwitcher(unittest.TestCase):
         self.cfg = self.tmp / "cfg"
         for d in ("scripts", "themes", "theme"):
             shutil.copytree(REPO / d, self.rice / d)
-        for d in ("waybar", "swaync", "swaylock", "rofi", "qt6ct"):
+        for d in ("waybar", "swaync", "swaylock", "rofi", "qt6ct", "kitty"):
             (self.cfg / d).mkdir(parents=True)
+        (self.cfg / "kitty/current-theme.conf").write_text("## my original theme\n")
         self.env = dict(os.environ, RICE_DIR=str(self.rice),
                         XDG_CONFIG_HOME=str(self.cfg), PATH=os.environ["PATH"])
 
@@ -87,6 +88,16 @@ class TestSwitcher(unittest.TestCase):
         self.assertIn("#0a0a0a", (self.rice / "theme/colors.css").read_text())
         self.assertEqual((self.cfg / "waybar/theme.css").read_text(),
                          (self.rice / "theme/colors.css").read_text())
+
+    def test_kitty_current_theme_is_updated_and_original_kept_once(self):
+        ct = self.cfg / "kitty/current-theme.conf"
+        self.run_sw("--no-reload", "tokyo-night")
+        self.assertIn("background #1a1b26", ct.read_text())
+        self.run_sw("--no-reload", "nord")
+        self.assertIn("background #2e3440", ct.read_text())
+        # the user's own file was saved on the first switch and never re-saved
+        self.assertEqual((self.cfg / "kitty/current-theme.conf.pre-switcher").read_text(),
+                         "## my original theme\n")
 
     def test_switch_and_back_restores_ashfall_exactly(self):
         before = self.colors()
