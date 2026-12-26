@@ -68,7 +68,7 @@ class SwitcherBase(unittest.TestCase):
         self.ff.write_text('{"logo": {\n  "source": "~/.config/fastfetch/images/img4.png",\n  "type": "kitty-direct"\n}}\n')
         self.env = dict(os.environ, RICE_DIR=str(self.rice),
                         XDG_CONFIG_HOME=str(self.cfg), PATH=os.environ["PATH"],
-                        RICE_CACHE_DIR=str(self.tmp / "cache"),   # menu thumbnails: never the real ~/.cache
+                        RICE_CACHE_DIR=str(self.tmp / "cache"), RICE_WALLPAPER_DIR=str(self.tmp / "walls"),   # menu thumbnails: never the real ~/.cache
                         # rejected-theme cases call notify-send; a dead bus keeps
                         # the test run from popping real notifications on your desktop
                         DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent")
@@ -266,8 +266,8 @@ echo "$FAKE_ROFI_PICK"
 """
 
 
-class TestMenus(SwitcherBase):
-    """The keybinds open rofi menus; drive them with a fake rofi."""
+class MenuBase(SwitcherBase):
+    """Helpers for driving the rofi menus with a fake rofi (no tests of its own)."""
 
     def setUp(self):
         super().setUp()
@@ -293,13 +293,19 @@ class TestMenus(SwitcherBase):
         """Visible labels only: rofi rows are 'label\\0icon\\x1f<path>\\x1fmeta\\x1f<words>'."""
         return [r.split("\0")[0] for r in self.raw_rows()]
 
+
+
+class TestMenus(MenuBase):
+    """The keybinds open rofi menus."""
+
     def test_theme_menu_lists_every_theme_and_marks_the_current(self):
         self.menu("--no-reload")
         rows = self.rows()
-        self.assertEqual(len(rows), len(THEMES))
+        self.assertEqual(len(rows), len(THEMES) + 1)                 # + the wallpaper switch row
+        self.assertIn("Wallpaper follows the theme: off", rows[-1])
         self.assertEqual([r for r in rows if r.startswith("●")], ["●  Ashfall"])
         self.assertTrue(rows[0].startswith("●"))                      # the active theme is on top...
-        rest = [r.strip().lower() for r in rows[1:]]
+        rest = [r.strip().lower() for r in rows[1:-1]]
         self.assertEqual(rest, sorted(rest))                          # ...then A-Z
         args = Path(str(self.log) + ".args").read_text()
         self.assertIn("-selected-row\n0", args)
@@ -310,7 +316,7 @@ class TestMenus(SwitcherBase):
         self.menu("--no-reload")
         rows = self.rows()
         self.assertEqual(rows[0], "●  Tokyo Night")
-        rest = [r.strip().lower() for r in rows[1:]]
+        rest = [r.strip().lower() for r in rows[1:-1]]
         self.assertEqual(rest, sorted(rest))
         self.assertEqual(len([r for r in rows if r.startswith("●")]), 1)
 
@@ -377,6 +383,35 @@ class TestMenus(SwitcherBase):
         self.assertEqual(labels, sorted(labels))                                         # the rest A-Z
         self.assertEqual(len(ids), len(set(ids)))
 
+    def test_favorites_come_first_marked_with_a_star_then_new_then_a_to_z(self):
+        more = self.rice / "themes/logos/more"
+        src = next(more.glob("*.png"))
+        for n in ("zeta-1", "alpha-2", "fresh-3", "fav-b-4", "fav-a-5"):
+            shutil.copy(src, more / f"{n}.png")
+        for p in more.glob("*.png"):
+            os.utime(p, (1_600_000_000, 1_600_000_000))
+        self.touch_age("fresh-3", 1)                                   # the only new one
+        (self.rice / "themes/logos/favorites.txt").write_text("# my picks\nmore/fav-b-4\n\nmore/fav-a-5\nrose-pine\nmore/missing-9\n")
+        lines = self.run_sw("--logos").stdout.splitlines()
+        ids = [l.split("\t")[0] for l in lines]
+        labels = [l.split("\t")[1] for l in lines]
+        self.assertEqual(ids[:3], ["more/fav-a-5", "more/fav-b-4", "rose-pine"])          # favorites, A-Z by label
+        self.assertTrue(all(l.startswith("★ ") for l in labels[:3]))
+        self.assertEqual(ids[3], "more/fresh-3")                                          # then new
+        self.assertFalse(any(l.startswith("★") for l in labels[3:]))
+        rest = [l.lower() for l in labels[4:]]
+        self.assertEqual(rest, sorted(rest))                                              # then A-Z
+        self.assertNotIn("more/missing-9", ids)                                           # stale entries are harmless
+        self.assertEqual(len(ids), len(set(ids)))
+
+    def test_a_logo_can_be_picked_by_its_id_even_when_starred(self):
+        more = self.rice / "themes/logos/more"
+        name = next(more.glob("*.png")).stem
+        (self.rice / "themes/logos/favorites.txt").write_text(f"more/{name}\n")
+        ids = [l.split("\t")[0] for l in self.run_sw("--logos").stdout.splitlines()]
+        self.assertEqual(ids[0], f"more/{name}")
+        self.assertEqual(self.menu("--logo", pick=0).returncode, 0)
+
     def test_logo_menu_is_plain_a_to_z_when_nothing_is_new(self):
         for p in (self.rice / "themes/logos").rglob("*.*"):
             os.utime(p, (1_600_000_000, 1_600_000_000))
@@ -419,6 +454,96 @@ class TestMenus(SwitcherBase):
         self.menu("--logo")
         self.assertFalse((self.cfg / "fastfetch/images/theme-logo.png").exists())
         self.assertEqual(self.ff.read_text().count("img4.png"), 1)
+
+
+class TestWallpaperFollowsTheme(MenuBase):
+    """Opt-in: a theme switch also sets that theme's own wallpaper. Off by default."""
+
+    def setUp(self):
+        super().setUp()
+        self.walls = self.tmp / "walls"
+        self.walls.mkdir()
+        for n in ("nord.jpg", "gruvbox.png", "other.png"):
+            (self.walls / n).write_bytes(b"img-" + n.encode())
+        # EVERY tool a reload touches is a logging stub, so no test here can reach the live desktop
+        # (an unstubbed gsettings/pkill/swaymsg/swaync-client would act on, or hang on, the real session)
+        bindir = self.tmp / "bin"
+        for tool in ("systemctl", "swww", "pkill", "gsettings", "swaymsg", "swaync-client", "qs", "notify-send"):
+            (bindir / tool).write_text(f'#!/bin/sh\necho {tool} "$@" >> "{self.tmp}/called"\n'); (bindir / tool).chmod(0o755)
+        (self.rice / "wallpapers").mkdir(exist_ok=True)
+        os.symlink(self.walls / "other.png", self.rice / "wallpapers/current")
+        os.symlink(self.walls / "other.png", self.rice / "wallpapers/current-lock")
+
+    def current_wall(self):
+        return os.path.realpath(self.rice / "wallpapers/current")
+
+    def test_off_by_default_never_touches_the_wallpaper(self):
+        self.assertEqual(self.run_sw("--wallpaper", "status").stdout.strip(), "off")
+        self.assertEqual(self.run_sw("--no-reload", "nord").returncode, 0)
+        self.assertEqual(self.current_wall(), str(self.walls / "other.png"))
+
+    def test_on_moves_both_links_to_the_themes_wallpaper_and_off_stops_it(self):
+        self.assertEqual(self.run_sw("--wallpaper", "on").returncode, 0)
+        self.assertEqual(self.run_sw("--wallpaper", "status").stdout.strip(), "on")
+        self.assertEqual(self.run_sw("--no-reload", "nord").returncode, 0)
+        self.assertEqual(self.current_wall(), str(self.walls / "nord.jpg"))
+        self.assertEqual(os.path.realpath(self.rice / "wallpapers/current-lock"), str(self.walls / "nord.jpg"))
+        self.run_sw("--no-reload", "gruvbox")
+        self.assertEqual(self.current_wall(), str(self.walls / "gruvbox.png"))
+        self.run_sw("--wallpaper", "off"); self.run_sw("--no-reload", "nord")
+        self.assertEqual(self.current_wall(), str(self.walls / "gruvbox.png"))
+
+    def test_a_theme_without_a_wallpaper_still_applies_and_leaves_the_wallpaper_alone(self):
+        self.run_sw("--wallpaper", "on")
+        r = self.run_sw("--no-reload", "monochrome")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.run_sw("--current").stdout.strip(), "monochrome")
+        self.assertEqual(self.current_wall(), str(self.walls / "other.png"))
+        self.assertIn("wallpaper left alone", r.stdout)
+
+    def test_falls_back_to_the_repo_theme_wallpaper_when_the_folder_has_none(self):
+        (self.rice / "themes/wallpapers").mkdir(exist_ok=True)
+        (self.rice / "themes/wallpapers/monochrome.jpg").write_bytes(b"repo-mono")
+        self.run_sw("--wallpaper", "on"); self.run_sw("--no-reload", "monochrome")
+        self.assertEqual(self.current_wall(), str(self.rice / "themes/wallpapers/monochrome.jpg"))
+
+    def test_no_reload_never_restarts_the_wallpaper_daemon(self):
+        self.run_sw("--wallpaper", "on"); self.run_sw("--no-reload", "nord")
+        self.assertFalse((self.tmp / "called").exists())
+
+    def test_with_reload_it_restarts_the_wallpaper_daemon_like_the_settings_app(self):
+        (self.tmp / "bin/swww").unlink()                 # no swww: the swaybg setup you have
+        self.run_sw("--wallpaper", "on"); self.run_sw("nord")
+        called = (self.tmp / "called").read_text()
+        self.assertIn("systemctl --user restart wallpaper-daemon.service", called)
+
+    def test_with_swww_running_it_uses_swww_instead_of_restarting_anything(self):
+        self.run_sw("--wallpaper", "on"); self.run_sw("nord")
+        called = (self.tmp / "called").read_text()
+        self.assertIn(f"swww img {self.walls}/nord.jpg --resize crop", called)
+        self.assertNotIn("wallpaper-daemon", called)
+
+    def test_a_failing_refresh_cannot_fail_the_theme_switch(self):
+        bindir = self.tmp / "bin"
+        (bindir / "systemctl").write_text("#!/bin/sh\nexit 1\n"); (bindir / "systemctl").chmod(0o755)
+        self.run_sw("--wallpaper", "on")
+        self.assertEqual(self.run_sw("nord").returncode, 0)
+
+    def test_bad_arguments_are_refused(self):
+        self.assertEqual(self.run_sw("--wallpaper", "maybe").returncode, 2)
+        self.assertFalse((self.rice / "theme-wallpaper").exists())
+
+    def test_the_menu_row_toggles_it_and_shows_the_state(self):
+        self.menu("--no-reload")
+        n = len(THEMES)
+        self.assertIn("off", self.rows()[-1])
+        self.assertEqual(self.menu("--no-reload", pick=n).returncode, 0)             # pick the last row
+        self.assertEqual(self.run_sw("--wallpaper", "status").stdout.strip(), "on")
+        self.assertEqual(self.run_sw("--current").stdout.strip(), "ashfall")          # no theme change
+        self.menu("--no-reload")
+        self.assertIn("ON", self.rows()[-1])
+        self.menu("--no-reload", pick=n)
+        self.assertEqual(self.run_sw("--wallpaper", "status").stdout.strip(), "off")
 
 
 class TestKeybinds(unittest.TestCase):

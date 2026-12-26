@@ -83,10 +83,18 @@ different one for now. Switching themes puts that theme's own logo back.
 
 Both menus (`$mod+Shift+t` themes, `$mod+Ctrl+t` logos) show a thumbnail beside each name and are
 type-to-search: the match is fuzzy and also reads hidden keywords, so "aizen", "bleach" or "rose" find
-their rows. The logo menu lists logos you added in the last 7 days first, newest on top, then everything else
-A-Z (`RICE_NEW_DAYS=30` widens the window). The theme menu pins the active theme (●) on top, then A-Z.
-Thumbnails are cached small in `~/.cache/rice/thumbs` (safe to delete). Esc cancels; Enter applies and
-shows a notification, as before. Wallpapers for each
+their rows. The logo menu order is: **starred favourites** (★, A-Z), then logos added in the last 7 days
+(newest on top; `RICE_NEW_DAYS=30` widens the window), then everything else A-Z. Star a logo with the ☆ on
+its card in the browser's My images tab (it is stored in `themes/logos/favorites.txt`, one id per line).
+The theme menu pins the active theme (●) on top, then A-Z. Thumbnails are cached small in
+`~/.cache/rice/thumbs` (safe to delete). Esc cancels; Enter applies and shows a notification, as before.
+
+**Wallpaper follows the theme — opt-in, off by default.** Switching themes never touches your wallpaper
+unless you turn this on: `theme-switch.sh --wallpaper on|off|status`, or the last row of the theme menu
+(it shows the current state). When on, a switch points the wallpaper at `<theme>.png|jpg|jpeg|webp` from
+your wallpaper folder (else `themes/wallpapers/`), the same two links the Settings app moves, and refreshes
+the background the way Settings does (`swww`, else a restart of `wallpaper-daemon.service`). A theme with no
+wallpaper of that name keeps the current one. The setting lives in `~/.config/rice/theme-wallpaper`. Wallpapers for each
 theme are listed in `themes/wallpapers/` (`CREDITS.md`, `MORE.md`); they are installed to the
 folder Settings → Wallpaper lists, never applied automatically.
 
@@ -112,7 +120,11 @@ click one and it is saved straight into the right folder.
     `scripts/setup-cutout.sh` (a private venv + the anime model, about 800 MB, in
     `~/.local/share/rice/rembg`; delete that folder to undo). Until it is set up the pill is greyed out.
 - **Drop tab — your own pictures, e.g. from Google Images:** drag image files onto the page, click to choose
-  files, or copy an image (right-click → Copy image) and press Ctrl+V. Choose *Logo* (the default: the
+  files, copy an image (right-click → Copy image) and press Ctrl+V, or paste an image link (`https://…`) into
+  the box (or press Ctrl+V with a copied link). A link is fetched by the tool under strict limits: https on
+  port 443 only, public addresses only (names are resolved and refused before any connection, and checked
+  again on the connection actually made and on every redirect), 30 MB, and it must really be a PNG, JPEG or
+  WebP. Choose *Logo* (the default: the
   background is cut out automatically, then it lands in the logo menu) or *Wallpaper* (saved as is). Several
   files at once work. The file type is read from the bytes, so only real PNG, JPEG and WebP are accepted
   (30 MB each), and the name you give it is cleaned. The tool never downloads anything on your behalf here:

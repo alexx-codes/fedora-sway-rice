@@ -37,12 +37,15 @@ Env overrides: RICE_DIR, RICE_WALLPAPER_DIR, RICE_REPO (repo checkout; empty = n
 RICE_BROWSE_TRASH=move to move instead of gio trash (tests).
 """
 import hashlib
+import http.client
 import http.server
+import ipaddress
 import json
 import os
 import re
 import secrets
 import shutil
+import socket
 import socketserver
 import subprocess
 import sys
@@ -311,6 +314,48 @@ def unixporn_search(q: str, page: int) -> list:
              "page": "https://dotfiles.lol/rices/" + r["id"]} for r in rows[start:start + 40]]
 
 
+class _PublicHTTPS(http.client.HTTPSConnection):
+    """Refuses to talk to a private/loopback/link-local address: checked on the address actually
+    connected to, so a DNS answer that changes between lookup and connect gains nothing."""
+    def connect(self):
+        # resolve first and refuse before any connection is attempted ...
+        for fam, _, _, _, addr in socket.getaddrinfo(self.host, self.port or 443, type=socket.SOCK_STREAM):
+            if not ipaddress.ip_address(addr[0].split("%")[0]).is_global:
+                raise ValueError("refusing to fetch from a private address")
+        super().connect()
+        # ... and check again on the address actually connected to (DNS can change between the two)
+        ip = self.sock.getpeername()[0]
+        if not ipaddress.ip_address(ip.split("%")[0]).is_global:
+            self.sock.close()
+            raise ValueError("refusing to fetch from a private address")
+
+
+def fetch_public(url: str, limit: int = MAX_BYTES) -> bytes:
+    """Download from a link the user pasted. https only, port 443, public addresses
+    only (also across redirects), size capped. The caller sniffs the content."""
+    for _ in range(4):
+        u = urllib.parse.urlparse(url)
+        if u.scheme != "https" or not u.hostname or u.port not in (None, 443) or u.username:
+            raise ValueError("only plain https image links are fetched")
+        conn = _PublicHTTPS(u.hostname, timeout=30)
+        try:
+            conn.request("GET", (u.path or "/") + (f"?{u.query}" if u.query else ""),
+                         headers={"User-Agent": UA, "Accept": "image/*"})
+            r = conn.getresponse()
+            if r.status in (301, 302, 303, 307, 308) and r.getheader("Location"):
+                url = urllib.parse.urljoin(url, r.getheader("Location"))
+                continue
+            if r.status != 200:
+                raise ValueError(f"that site answered HTTP {r.status}")
+            data = r.read(limit + 1)
+        finally:
+            conn.close()
+        if len(data) > limit:
+            raise ValueError("file too large")
+        return data
+    raise ValueError("too many redirects")
+
+
 def sniff_ext(data: bytes) -> str:
     if data[:8] == b"\x89PNG\r\n\x1a\n":
         return ".png"
@@ -437,6 +482,18 @@ def upload_image(data: bytes, kind: str, name: str, cutout: "bool | None" = None
     return store_image(data, ext, kind, f"drop-{stem}-{sha[:6]}", f"u{sha[:10]}", stem, cutout)
 
 
+def fetch_url_image(url: str, kind: str, cutout: "bool | None" = None) -> dict:
+    """An image link the user pasted: fetched with fetch_public's limits, then stored like a dropped file."""
+    url = url.strip()
+    if len(url) > 2000 or not re.fullmatch(r"\S+", url):
+        raise ValueError("that does not look like a link")
+    if not url.lower().startswith("https://"):
+        raise ValueError("only https:// image links are fetched; copy the image address, or save the file and drop it")
+    data = fetch_public(url, MAX_UPLOAD)
+    name = Path(urllib.parse.unquote(urllib.parse.urlparse(url).path)).name or "linked"
+    return upload_image(data, kind, name, cutout)
+
+
 def store_image(data: bytes, ext: str, kind: str, wall_stem: str, key: str, label: str,
                 cutout: "bool | None") -> dict:
     if kind == "wall":
@@ -496,13 +553,50 @@ def store_image(data: bytes, ext: str, kind: str, wall_stem: str, key: str, labe
     return _saved(dest, REPO_LOGO, "cut out" if rb else ("transparent" if keep_alpha else ""))
 
 
+FAV_FILE_REL = "themes/logos/favorites.txt"
+
+
+def fav_path() -> Path:
+    return RICE / FAV_FILE_REL
+
+
+def read_favs() -> list:
+    """Lines of favorites.txt (ids like more/aizen-4713931); comments and blanks are kept as they are."""
+    try:
+        return fav_path().read_text().splitlines()
+    except OSError:
+        return []
+
+
+def write_favs(lines) -> None:
+    f = fav_path()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    tmp = f.with_name(f".{f.name}.part")
+    tmp.write_text("\n".join(lines) + ("\n" if lines else ""))
+    os.replace(tmp, f)
+
+
+def set_star(name: str, on: bool) -> dict:
+    """Star or unstar a logo in My images; the logo menu lists starred ones first."""
+    if name != os.path.basename(name) or name.startswith(".") or not (LOGO_DIR / name).is_file():
+        raise ValueError("no such logo")
+    fid = f"more/{Path(name).stem}"
+    lines = [l for l in read_favs() if l.strip() != fid]
+    if on:
+        lines.append(fid)
+    write_favs(lines)
+    return {"ok": True, "starred": on}
+
+
 def mine() -> dict:
     def ls(d: Path):
         if not d.is_dir():
             return []
         return sorted(p.name for p in d.iterdir()
                       if p.is_file() and not p.is_symlink() and p.suffix.lower() in IMG_EXT and not p.name.startswith("."))
-    return {"wall": ls(WALL_DIR), "logo": ls(LOGO_DIR)}
+    favs = {l.strip() for l in read_favs()}
+    logos = ls(LOGO_DIR)
+    return {"wall": ls(WALL_DIR), "logo": logos, "fav": [n for n in logos if f"more/{Path(n).stem}" in favs]}
 
 
 def remove_image(kind: str, name: str) -> dict:
@@ -518,6 +612,8 @@ def remove_image(kind: str, name: str) -> dict:
         if link.is_symlink() and os.path.realpath(link) == str(p.resolve()):
             raise ValueError("that is the wallpaper in use right now; pick another one first")
     note = _trash(p)
+    if kind == "logo" and read_favs():                    # a removed logo must not linger as a star
+        write_favs([l for l in read_favs() if l.strip() != f"more/{Path(name).stem}"])
     twin = REPO_WALL if kind == "wall" else REPO_LOGO
     if twin is not None and (twin / name).is_file() and not (twin / name).is_symlink():
         try:
@@ -570,6 +666,7 @@ main{padding:18px 22px 60px;max-width:1700px;margin:0 auto}
 .badge{position:absolute;top:8px;right:8px;border-radius:8px;padding:3px 10px;font-size:12px;font-weight:650;display:none;z-index:1}
 .card.done{border-color:var(--ok)}.card.done .badge{display:block;background:var(--ok);color:#0d0e11}
 .card.busy{opacity:.55;pointer-events:none}.card.err{border-color:var(--bad)}
+.star{position:absolute;top:8px;left:8px;background:#000a;border:0;border-radius:8px;color:#fff;padding:2px 9px;font-size:16px;z-index:1;opacity:.0;transition:opacity .15s}.card:hover .star,.star.on{opacity:1}.star.on{color:#f0c36d}
 .rm{position:absolute;top:8px;right:8px;background:#a04440ee;border:0;border-radius:8px;color:#fff;padding:3px 11px;z-index:1;opacity:0;transition:opacity .15s}.card:hover .rm{opacity:1}
 .sk{height:var(--h);border-radius:14px;background:linear-gradient(100deg,var(--hl) 30%,#232731 50%,var(--hl) 70%) 0 0/300% 100%;animation:sh 1.3s infinite}
 @keyframes sh{to{background-position:-300% 0}}
@@ -577,6 +674,7 @@ main{padding:18px 22px 60px;max-width:1700px;margin:0 auto}
 #more{display:block;margin:24px auto 0}
 .dz{border:2px dashed var(--line);border-radius:18px;background:var(--bg2);padding:54px 20px;text-align:center;cursor:pointer;display:flex;flex-direction:column;gap:6px;transition:all .15s}
 .dz b{font-size:18px;color:var(--fg)}.dz span{color:var(--mut)}.dz:hover,.dz.over{border-color:var(--acc);background:#8fa0b312}
+.dlink{display:flex;gap:10px;margin:14px 0 0;max-width:760px}.dlink input{flex:1;background:var(--bg2);border:1px solid var(--line);border-radius:11px;padding:9px 14px;outline:0}.dlink input:focus{border-color:var(--acc);box-shadow:0 0 0 3px #8fa0b322}
 .dopts{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:14px 0 18px}
 #toast{position:fixed;left:50%;bottom:22px;transform:translate(-50%,30px);background:var(--sel);border:1px solid var(--line);border-radius:12px;padding:10px 18px;max-width:80vw;overflow-wrap:anywhere;box-shadow:0 12px 36px #000a;opacity:0;pointer-events:none;transition:all .25s;z-index:9}
 #toast.show{opacity:1;transform:translate(-50%,0)}#toast.bad{border-color:var(--bad)}#toast.good{border-color:var(--ok)}
@@ -591,8 +689,9 @@ main{padding:18px 22px 60px;max-width:1700px;margin:0 auto}
 <div class=sub id=sub><span class=seg id=srcs></span><span class=sep id=sep style="display:none"></span><span id=filters style="display:flex;gap:8px"></span></div>
 </header>
 <main><section id=drop style="display:none">
- <div class=dz id=dz><b>Drop images here</b><span>or click to choose files · or copy an image and press Ctrl+V</span>
+ <div class=dz id=dz><b>Drop images here</b><span>or click to choose files · or copy an image (or its link) and press Ctrl+V</span>
   <input type=file id=file accept="image/png,image/jpeg,image/webp" multiple hidden></div>
+ <div class=dlink><input type=text id=url placeholder="…or paste an image link (https://…) and press Enter" autocomplete=off><button class=go id=urlgo>Add link</button></div>
  <div class=dopts><span class=seg id=dkind><button data-k=logo class=on>Logo · background cut out</button><button data-k=wall>Wallpaper</button></span>
   <span class=hint style="margin:0">From Google Images: drag the picture in, or right-click → Copy image and press Ctrl+V here. Logos are cut out automatically.</span></div>
  <div class=grid id=dgrid style="--w:190px;--h:270px"></div></section>
@@ -621,7 +720,7 @@ function pills(){$('#srcs').innerHTML=SRC[tab].map(([v,l])=>`<button data-s=${v}
   c.title=info.cutout?'On by default: the background is removed automatically when you click Add. Click to turn off.':'Not set up. Run scripts/setup-cutout.sh once (about 800 MB), then restart this tool.';
   c.onclick=()=>{if(!info.cutout)return toast('Cut-outs need a one-time setup: run scripts/setup-cutout.sh, then restart this tool.','bad');cc=!cc;pills()};f.appendChild(c)}
  $('#sep').style.display=any?'':'none'}
-function hints(){$('#hint').textContent=tab==='drop'?'':tab==='mine'?'Everything you added. Remove sends a file to the Trash, so you can restore it.':
+function hints(){$('#hint').textContent=tab==='drop'?'':tab==='mine'?'Everything you added. ☆ pins a logo at the top of the Super+Ctrl+T menu. Remove sends a file to the Trash, so you can restore it.':
  (tab==='wall'?'Click a wallpaper to save it where Settings → Wallpaper lists it. ':'Click a picture to add it as a terminal logo (Super+Ctrl+T picks it). ')+(SH[src]||'')+'.'}
 function setTab(t){tab=t;page=1;document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('on',b.dataset.t===t));
  const dr=t==='drop',m=t==='mine'||dr;$('#drop').style.display=dr?'':'none';$('#grid').style.display=dr?'none':'';$('#sf').style.display=m?'none':'';$('#sub').style.display=m?'none':'';$('#chips').innerHTML='';
@@ -647,7 +746,9 @@ function card(it){const d=document.createElement('div');d.className='card';
 async function cnt(){try{const j=await api('/api/mine');$('#mn').textContent=j.wall.length+j.logo.length}catch(e){}}
 async function loadMine(){const g=$('#grid');g.innerHTML='';$('#more').style.display='none';const j=await api('/api/mine');
  for(const k of ['wall','logo'])for(const n of j[k]){const d=document.createElement('div');d.className='card '+k;d.style.cursor='default';
-  d.innerHTML=`<span class=ph><img class=ld loading=lazy src="/img/${k}/${encodeURIComponent(n)}?t=${T}"></span><div class=t>${k==='wall'?'wallpaper':'logo'} · ${esc(n)}</div><button class=rm>Remove</button>`;
+  const fv=(j.fav||[]).includes(n);
+  d.innerHTML=`<span class=ph><img class=ld loading=lazy src="/img/${k}/${encodeURIComponent(n)}?t=${T}"></span><div class=t>${k==='wall'?'wallpaper':'logo'} · ${esc(n)}</div>${k==='logo'?`<button class="star${fv?' on':''}" title="Favourite: pinned at the top of the logo menu">${fv?'★':'☆'}</button>`:''}<button class=rm>Remove</button>`;
+  if(k==='logo')d.querySelector('.star').onclick=async e=>{e.stopPropagation();const b=e.currentTarget,on=!b.classList.contains('on');try{await api('/api/star',{name:n,on});b.classList.toggle('on',on);b.textContent=on?'★':'☆';toast(on?'Starred: it will be at the top of the logo menu':'Unstarred','good')}catch(x){toast('Could not star: '+x.message,'bad')}};
   d.querySelector('.rm').onclick=async()=>{try{const r=await api('/api/remove',{kind:k,name:n});d.remove();toast(r.note,'good');cnt()}catch(e){toast('Could not remove: '+e.message,'bad')}};g.appendChild(d)}
  $('#mn').textContent=j.wall.length+j.logo.length;if(!g.children.length)g.innerHTML='<div class=empty><b>Nothing added yet</b>Pick something from Wallpapers or Logos.</div>'}
 
@@ -661,11 +762,18 @@ async function upload(f){const d=document.createElement('div');d.className='card
 function takeFiles(list){const fs=[...list].filter(f=>/^image\//.test(f.type)||/\.(png|jpe?g|webp)$/i.test(f.name));
  if(!fs.length)return toast('No image in that drop. If you dragged from a web page, right-click the image → Copy image, then press Ctrl+V here (or save it and drop the file).','bad');
  (async()=>{for(const f of fs)await upload(f)})()}
+
+async function addLink(u){u=(u||'').trim();if(!u)return;if(!/^https:\/\/\S+$/.test(u))return toast('Only https:// image links work. Copy the image address, or save the file and drop it.','bad');
+ const d=document.createElement('div');d.className='card busy '+dk;d.innerHTML=`<span class=badge>✓ Added</span><span class=ph></span><div class=t>${esc(u.slice(0,90))}</div>`;$('#dgrid').prepend(d);toast('Fetching…');
+ try{const j=await api('/api/fetch',{url:u,kind:dk,cutout:dk==='logo'?(cc&&!!info.cutout):undefined});
+  d.classList.remove('busy');d.classList.add('done');toast((j.note==='already added'?'Already had it: ':'Saved'+(j.note?' ('+j.note+')':'')+': ')+j.saved.join('  +  '),'good');cnt();$('#url').value=''}
+ catch(e){d.classList.remove('busy');d.classList.add('err');toast('Could not add that link: '+e.message,'bad')}}
+$('#urlgo').onclick=()=>addLink($('#url').value);$('#url').onkeydown=e=>{if(e.key==='Enter')addLink($('#url').value)};
 const dz=$('#dz');dz.onclick=()=>$('#file').click();$('#file').onchange=e=>{takeFiles(e.target.files);e.target.value=''};
 for(const ev of ['dragenter','dragover'])window.addEventListener(ev,e=>{e.preventDefault();if(tab==='drop')dz.classList.add('over')});
 window.addEventListener('dragleave',e=>{if(!e.relatedTarget)dz.classList.remove('over')});
 window.addEventListener('drop',e=>{e.preventDefault();dz.classList.remove('over');if(tab!=='drop')setTab('drop');takeFiles(e.dataTransfer.files)});
-window.addEventListener('paste',e=>{const fs=[...(e.clipboardData?e.clipboardData.files:[])];if(!fs.length)return;if(tab!=='drop')setTab('drop');takeFiles(fs)});
+window.addEventListener('paste',e=>{if(document.activeElement===$('#url'))return;const fs=[...(e.clipboardData?e.clipboardData.files:[])];if(!fs.length){const t=(e.clipboardData&&e.clipboardData.getData('text')||'').trim();if(/^https:\/\/\S+$/.test(t)&&tab==='drop'){e.preventDefault();addLink(t)}return}if(tab!=='drop')setTab('drop');takeFiles(fs)});
 document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>setTab(b.dataset.t));
 $('#go').onclick=e=>{e.preventDefault();search(true)};$('#q').onkeydown=e=>{if(e.key==='Enter')search(true)};
 document.addEventListener('keydown',e=>{if(e.key==='/'&&document.activeElement!==$('#q')&&tab!=='mine'){e.preventDefault();$('#q').focus()}});
@@ -765,6 +873,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._json(200, add_image(str(body.get("source")), str(body.get("id")),
                                                  str(body.get("kind")), str(body.get("label", "")),
                                                  body.get("cutout") if isinstance(body.get("cutout"), bool) else None))
+            if path == "/api/star":
+                return self._json(200, set_star(str(body.get("name")), bool(body.get("on"))))
+            if path == "/api/fetch":
+                return self._json(200, fetch_url_image(str(body.get("url", "")), str(body.get("kind")),
+                                                       body.get("cutout") if isinstance(body.get("cutout"), bool) else None))
             if path == "/api/info":
                 return self._json(200, {"ok": True, "cutout": bool(rembg_bin()), "magick": bool(have_magick())})
             if path == "/api/mine":
@@ -778,6 +891,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._json(404, {"ok": False, "error": "not found"})
         except (ValueError, KeyError, TypeError, urllib.error.URLError, json.JSONDecodeError) as e:
             self._json(400, {"ok": False, "error": str(e)[:200]})
+        except (OSError, http.client.HTTPException) as e:    # refused, timed out, DNS, TLS: still a JSON answer
+            self._json(400, {"ok": False, "error": f"could not reach that site ({type(e).__name__})"})
 
 
 class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):

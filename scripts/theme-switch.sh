@@ -108,31 +108,38 @@ logo_file() {
     return 1
 }
 
+# favorites: ids (more/<name> or a theme slug), one per line, in themes/logos/favorites.txt. The browser's
+# My images tab stars them; they sit at the top of the logo menu, marked with a star.
+FAV_FILE="$THEMES/logos/favorites.txt"
+is_favorite() { [ -f "$FAV_FILE" ] && grep -qxF -- "$1" "$FAV_FILE"; }
+
 # logo_rows — one line per logo: group, sort key, id, label, file, search keywords (tab separated).
-# Logos added in the last $NEW_DAYS days are group 0 (newest first); everything else is group 1 (A-Z).
+# Group 0 = favorites (A-Z), 1 = added in the last $NEW_DAYS days (newest first), 2 = the rest (A-Z).
 logo_rows() {
-    local f s n name series base mt lbl grp key cutoff
+    local f s n name series base mt lbl grp key cutoff id
     cutoff=$(( $(date +%s) - NEW_DAYS * 86400 ))
     for s in $(slugs); do
         f=$(logo_file "$s") || continue
         name=$(env_get "$THEMES/$s.env" NAME)
-        lbl="${name:-$s} theme (default)"
-        printf '1\t%s\t%s\t%s\t%s\t%s\n' "${lbl,,}" "$s" "$lbl" "$f" "$s ${name:-} theme default"
+        lbl="${name:-$s} theme (default)"; grp=2; key="${lbl,,}"
+        if is_favorite "$s"; then grp=0; lbl="★ $lbl"; fi
+        printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$grp" "$key" "$s" "$lbl" "$f" "$s ${name:-} theme default"
     done
     for f in "$RICE"/themes/logos/more/*.png "$RICE"/themes/logos/more/*.jpg; do
         [ -f "$f" ] || continue
-        n=$(basename "$f"); n="${n%.*}"
+        n=$(basename "$f"); n="${n%.*}"; id="more/$n"
         # names are <what you searched>-<id>: "zero-two-123" -> "zero two · 123"
         base="${n%-*}"; [ "$base" = "$n" ] && base="$n"
         series=$(logo_series "$base"); [ "$series" = "$base" ] && series="${base//-/ }"
         lbl="$series · ${n##*-}"
         mt=$(stat -c %Y "$f" 2>/dev/null || echo 0)
-        if [ "$mt" -ge "$cutoff" ]; then grp=0; key=$(printf '%012d' $(( 999999999999 - mt )))
-        else grp=1; key="${lbl,,}"; fi
-        printf '%s\t%s\tmore/%s\t%s\t%s\t%s\n' "$grp" "$key" "$n" "$lbl" "$f" "${base//-/ } $series ${n##*-}"
+        if is_favorite "$id"; then grp=0; key="${lbl,,}"; lbl="★ $lbl"
+        elif [ "$mt" -ge "$cutoff" ]; then grp=1; key=$(printf '%012d' $(( 999999999999 - mt )))
+        else grp=2; key="${lbl,,}"; fi
+        printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$grp" "$key" "$id" "$lbl" "$f" "${base//-/ } $series ${n##*-}"
     done
 }
-# list_logos_sorted — logo_rows in menu order: new ones first (newest on top), then A-Z.
+# list_logos_sorted — logo_rows in menu order: favorites, then new ones (newest on top), then A-Z.
 list_logos_sorted() { logo_rows | LC_ALL=C sort -t$'\t' -k1,1n -k2,2 -k3,3; }
 # list_logos — "id<TAB>label" in menu order (what --logos prints).
 list_logos() { list_logos_sorted | cut -f3,4; }
@@ -157,7 +164,8 @@ thumb_of() {
 menu_rows() {
     local label img kw
     while IFS=$'\t' read -r label img kw; do
-        printf '%s\0icon\x1f%s\x1fmeta\x1f%s\n' "$label" "$(thumb_of "$img")" "$kw"
+        if [ "$img" != "-" ] && [ -n "$img" ]; then printf '%s\0icon\x1f%s\x1fmeta\x1f%s\n' "$label" "$(thumb_of "$img")" "$kw"
+        else printf '%s\0meta\x1f%s\n' "$label" "$kw"; fi
     done
 }
 
@@ -186,6 +194,46 @@ pick_logo_with_rofi() {
                  -theme-str 'window {width: 34em;} listview {lines: 9;} element-icon {size: 3.4em;} element-text {vertical-align: 0.5;}') || return 0
     [ -n "$idx" ] || return 0
     apply_logo "${ids[$idx]}"
+}
+
+# ---- optional: the theme's own wallpaper. OFF by default: switching themes never touches your wallpaper
+# unless you turn this on (theme-switch.sh --wallpaper on, or the last row of the theme menu).
+WALL_FLAG="$RICE/theme-wallpaper"
+wallpaper_mode() { [ "$(cat "$WALL_FLAG" 2>/dev/null)" = on ] && echo on || echo off; }
+set_wallpaper_mode() { # set_wallpaper_mode on|off
+    case "$1" in on|off) ;; *) echo "usage: --wallpaper on|off|status" >&2; return 2 ;; esac
+    mkdir -p "$RICE" && printf '%s\n' "$1" > "$WALL_FLAG.tmp.$$" && mv "$WALL_FLAG.tmp.$$" "$WALL_FLAG"
+}
+# the folder Settings -> Wallpaper lists (same rule as rice_settings/backend.py)
+wall_dir() {
+    local d
+    if [ -n "${RICE_WALLPAPER_DIR:-}" ]; then echo "$RICE_WALLPAPER_DIR"; return 0; fi
+    for d in "$HOME/sway_rice/wallpapers" "$HOME/Pictures/wallpapers"; do [ -d "$d" ] && { echo "$d"; return 0; }; done
+    echo "$RICE/wallpapers"
+}
+# theme_wallpaper <slug> — <slug>.png|jpg|jpeg|webp in the wallpaper folder, else in themes/wallpapers
+theme_wallpaper() {
+    local d ext
+    for d in "$(wall_dir)" "$THEMES/wallpapers"; do
+        for ext in png jpg jpeg webp; do [ -f "$d/$1.$ext" ] && { echo "$d/$1.$ext"; return 0; }; done
+    done
+    return 1
+}
+# apply_theme_wallpaper <slug> <reload> — point current/current-lock at the theme's wallpaper (the same two
+# links the Settings app moves) and, when reloading, refresh the background the way Settings does.
+# Best effort: a missing wallpaper or failed refresh never fails the theme switch.
+apply_theme_wallpaper() {
+    local w link
+    w=$(theme_wallpaper "$1") || { echo "no wallpaper named $1.* (theme applied, wallpaper left alone)"; return 0; }
+    mkdir -p "$RICE/wallpapers" || return 0
+    for link in current current-lock; do ln -sfn "$w" "$RICE/wallpapers/$link" || return 0; done
+    [ "$2" = 1 ] || return 0
+    if command -v swww >/dev/null 2>&1 && swww query >/dev/null 2>&1; then
+        swww img "$w" --resize crop >/dev/null 2>&1 || true
+    elif command -v systemctl >/dev/null 2>&1; then
+        timeout 10 systemctl --user restart wallpaper-daemon.service >/dev/null 2>&1 || true
+    fi
+    echo "wallpaper: $(basename "$w")"
 }
 
 apply_theme() { # apply_theme <slug> <reload: 1|0>
@@ -260,6 +308,8 @@ apply_theme() { # apply_theme <slug> <reload: 1|0>
     local logofile
     if logofile=$(logo_file "$slug"); then set_logo "$logofile" || true; fi
 
+    if [ "$(wallpaper_mode)" = on ]; then apply_theme_wallpaper "$slug" "$reload" || true; fi
+
     local icons gtk scheme
     icons=$(env_get "$src" ICON_THEME)
     if [ -n "$icons" ] && [ -f "$CFG/qt6ct/qt6ct.conf" ]; then
@@ -299,9 +349,14 @@ pick_with_rofi() { # pick_with_rofi <reload: 1|0>
         [ -n "$slug" ] || continue
         slugs_arr+=("$slug")
         if [ "$mark" = "*" ]; then labels+=("●  $name"); else labels+=("   $name"); fi
-        img=$(logo_file "$slug") || img=""
+        img=$(logo_file "$slug") || img="-"       # "-": no image (an empty tab field would collapse in read)
         input+="${labels[-1]}"$'\t'"$img"$'\t'"$slug $name"$'\n'
     done <<<"$rows"
+    local n_themes=${#slugs_arr[@]} wmode toggle
+    wmode=$(wallpaper_mode)
+    if [ "$wmode" = on ]; then toggle="⚙  Wallpaper follows the theme: ON  (select to turn off)"
+    else toggle="⚙  Wallpaper follows the theme: off  (select to turn on)"; fi
+    input+="$toggle"$'\t'"-"$'\t'"wallpaper setting toggle"$'\n'
     if [ ${#slugs_arr[@]} -eq 0 ]; then
         notify_fail "No themes found" "Expected palettes in $THEMES/*.env"
         return 1
@@ -312,6 +367,11 @@ pick_with_rofi() { # pick_with_rofi <reload: 1|0>
         | rofi -dmenu -show-icons -matching fuzzy -i -p "Theme" -format i -selected-row 0 \
                -no-custom -theme-str 'window {width: 28em;} listview {lines: 8;} element-icon {size: 3em;} element-text {vertical-align: 0.5;}') || return 0
     [ -n "$idx" ] || return 0
+    if [ "$idx" -ge "$n_themes" ]; then       # the settings row at the bottom
+        if [ "$wmode" = on ]; then set_wallpaper_mode off; else set_wallpaper_mode on; fi
+        notify-send -a "theme" "Wallpaper follows the theme: $(wallpaper_mode)" 2>/dev/null || true
+        return 0
+    fi
     apply_theme "${slugs_arr[$idx]}" "$reload"
 }
 
@@ -323,6 +383,8 @@ main() {
             --current)   current; return 0 ;;
             --logos)     list_logos; return 0 ;;
             --logo)      shift; if [ $# -gt 0 ]; then apply_logo "$1"; else pick_logo_with_rofi; fi; return $? ;;
+            --wallpaper) shift; case "${1:-status}" in status) wallpaper_mode ;; on|off) set_wallpaper_mode "$1" ;;
+                             *) echo "usage: --wallpaper on|off|status" >&2; return 2 ;; esac; return $? ;;
             --no-reload) reload=0 ;;
             -h|--help)   sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
             -*)          echo "unknown option: $1" >&2; return 2 ;;

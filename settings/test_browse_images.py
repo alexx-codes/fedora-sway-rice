@@ -159,7 +159,7 @@ class TestAddAndRemove(Base):
         (self.rice / "themes/logos/more/b.jpg").write_bytes(PNG)
         (self.rice / "wallpapers/.hidden.jpg").write_bytes(PNG)
         s, b = self.req("POST", "/api/mine")
-        self.assertEqual(json.loads(b), {"wall": ["a.jpg"], "logo": ["b.jpg"]})
+        self.assertEqual(json.loads(b), {"wall": ["a.jpg"], "logo": ["b.jpg"], "fav": []})
         s, b = self.req("POST", "/api/remove", {"kind": "wall", "name": "a.jpg"})
         self.assertEqual(s, 200, b)
         self.assertFalse((self.rice / "wallpapers/a.jpg").exists())
@@ -704,6 +704,169 @@ class TestDrop(Base):
         self.assertIn("blob:", csp)
         self.assertNotIn("gstatic", csp)
         self.assertNotIn("googleapis", page.lower())
+
+
+class TestLinksAndStars(Base):
+    """Pasted image links (fetched with strict limits) and favourite stars."""
+
+    def post(self, path, body):
+        s, b = self.req("POST", path, body)
+        return s, json.loads(b)
+
+    # ---- links
+    def test_a_pasted_link_goes_through_the_same_pipeline_as_a_dropped_file(self):
+        got = []
+        self.m.fetch_public = lambda url, limit=0: (got.append(url) or PNG)
+        s, j = self.post("/api/fetch", {"url": "https://img.example.org/a/Nord%20Forest.png?x=1", "kind": "wall"})
+        self.assertEqual(s, 200, j)
+        self.assertEqual(got, ["https://img.example.org/a/Nord%20Forest.png?x=1"])
+        self.assertRegex(j["file"], r"^drop-nord-forest-[0-9a-f]{6}\.png$")
+        self.assertEqual((self.rice / "wallpapers" / j["file"]).read_bytes(), PNG)
+
+    def test_a_link_that_is_not_an_image_is_refused_and_nothing_is_saved(self):
+        self.m.fetch_public = lambda url, limit=0: b"<html>login</html>"
+        s, j = self.post("/api/fetch", {"url": "https://example.org/x.png", "kind": "wall"})
+        self.assertEqual(s, 400)
+        self.assertIn("not a PNG", j["error"])
+        self.assertEqual([p for p in self.rice.rglob("*") if p.is_file()], [])
+
+    def test_bad_links_are_refused_before_any_connection(self):
+        self.m.fetch_public = lambda *a, **k: self.fail("must not fetch")
+        for url in ("", "javascript:alert(1)", "https://a b/c.png", "x" * 3000, "file:///etc/passwd"):
+            s, j = self.post("/api/fetch", {"url": url, "kind": "wall"})
+            self.assertEqual(s, 400, url[:30])
+
+    def test_fetch_only_plain_https_on_port_443(self):
+        for url in ("http://example.org/a.png", "file:///etc/passwd", "https://example.org:8080/a.png",
+                    "https://user:pw@example.org/a.png", "ftp://example.org/a.png", "https:///a.png"):
+            with self.assertRaises(ValueError, msg=url):
+                self.m.fetch_public(url)
+
+    def test_fetch_refuses_private_addresses_even_when_dns_says_public(self):
+        import http.client as hc
+        for ip in ("127.0.0.1", "10.1.2.3", "192.168.0.9", "169.254.169.254", "::1", "fd00::1"):
+            class FakeSock:
+                def getpeername(self, ip=ip): return (ip, 443)
+                def close(self): pass
+            orig = hc.HTTPSConnection.connect
+            hc.HTTPSConnection.connect = lambda c, fs=FakeSock: setattr(c, "sock", fs())
+            try:
+                with self.assertRaises(ValueError, msg=ip):
+                    self.m._PublicHTTPS("example.org").connect()
+            finally:
+                hc.HTTPSConnection.connect = orig
+
+    def test_a_private_address_is_refused_before_any_connection_is_attempted(self):
+        import http.client as hc
+        calls = []
+        orig = hc.HTTPSConnection.connect
+        hc.HTTPSConnection.connect = lambda c: calls.append("connect")
+        og = self.m.socket.getaddrinfo
+        try:
+            for ip in ("10.0.0.5", "127.0.0.1", "169.254.169.254", "::1", "192.168.1.1"):
+                self.m.socket.getaddrinfo = lambda *a, ip=ip, **k: [(2, 1, 6, "", (ip, 443))]
+                with self.assertRaises(ValueError, msg=ip):
+                    self.m._PublicHTTPS("evil.example").connect()
+            # one private answer among public ones is enough to refuse (DNS-rebinding style)
+            self.m.socket.getaddrinfo = lambda *a, **k: [(2, 1, 6, "", ("93.184.216.34", 443)), (2, 1, 6, "", ("10.0.0.5", 443))]
+            with self.assertRaises(ValueError):
+                self.m._PublicHTTPS("evil.example").connect()
+        finally:
+            hc.HTTPSConnection.connect = orig
+            self.m.socket.getaddrinfo = og
+        self.assertEqual(calls, [])
+
+    def test_network_errors_come_back_as_a_json_error_not_a_dropped_connection(self):
+        def boom(*a, **k):
+            raise ConnectionRefusedError(111, "Connection refused")
+        self.m.fetch_public = boom
+        s, j = self.post("/api/fetch", {"url": "https://example.org/a.png", "kind": "wall"})
+        self.assertEqual(s, 400)
+        self.assertIn("could not reach that site", j["error"])
+        self.assertIn("ConnectionRefusedError", j["error"])
+
+    def test_fetch_follows_redirects_but_rechecks_each_hop(self):
+        class Resp:
+            def __init__(s, status, loc=None, body=b""): s.status, s._loc, s._b = status, loc, body
+            def getheader(s, n): return s._loc
+            def read(s, n): return s._b[:n]
+        hops, script = [], [Resp(302, "http://169.254.169.254/latest")]
+
+        class Conn:
+            def __init__(s, host, timeout=0): hops.append(host)
+            def request(s, *a, **k): pass
+            def getresponse(s): return script.pop(0)
+            def close(s): pass
+        self.m._PublicHTTPS = Conn
+        with self.assertRaises(ValueError):               # redirect to plain http: refused before any connect
+            self.m.fetch_public("https://example.org/a.png")
+        self.assertEqual(hops, ["example.org"])
+        script[:] = [Resp(302, "/b.png"), Resp(200, body=PNG)]
+        self.assertEqual(self.m.fetch_public("https://example.org/a.png"), PNG)
+
+    def test_fetch_caps_size(self):
+        class Resp:
+            status = 200
+            def getheader(s, n): return None
+            def read(s, n): return b"x" * n
+        class Conn:
+            def __init__(s, *a, **k): pass
+            def request(s, *a, **k): pass
+            def getresponse(s): return Resp()
+            def close(s): pass
+        self.m._PublicHTTPS = Conn
+        with self.assertRaises(ValueError):
+            self.m.fetch_public("https://example.org/a.png", limit=100)
+
+    def test_the_page_has_the_link_box_and_stars(self):
+        import urllib.request
+        page = urllib.request.urlopen(f"http://127.0.0.1:{self.port}/?t={self.tok}").read().decode()
+        self.assertIn("paste an image link", page)
+        self.assertIn("/api/star", page)
+
+    # ---- stars
+    def logo(self, name="aizen-1.jpg"):
+        (self.rice / "themes/logos/more" / name).write_bytes(PNG)
+        return name
+
+    def favs(self):
+        f = self.rice / "themes/logos/favorites.txt"
+        return f.read_text().splitlines() if f.exists() else []
+
+    def test_star_and_unstar_write_the_file_the_menu_reads(self):
+        n = self.logo()
+        self.assertEqual(self.post("/api/star", {"name": n, "on": True})[0], 200)
+        self.assertEqual(self.favs(), ["more/aizen-1"])
+        self.post("/api/star", {"name": n, "on": True})                          # twice: still one line
+        self.assertEqual(self.favs(), ["more/aizen-1"])
+        self.assertEqual(self.post("/api/mine", {})[1]["fav"], [n])
+        self.post("/api/star", {"name": n, "on": False})
+        self.assertEqual(self.favs(), [])
+        self.assertEqual(self.post("/api/mine", {})[1]["fav"], [])
+
+    def test_stars_keep_your_own_comments_and_other_lines(self):
+        n = self.logo()
+        f = self.rice / "themes/logos/favorites.txt"
+        f.write_text("# my picks\nrose-pine\n")
+        self.post("/api/star", {"name": n, "on": True})
+        self.post("/api/star", {"name": n, "on": False})
+        self.assertEqual(f.read_text(), "# my picks\nrose-pine\n")
+
+    def test_star_refuses_unknown_names_and_traversal(self):
+        for name in ("nope.jpg", "../../etc/passwd", ".hidden.jpg", "/etc/passwd", ""):
+            self.assertEqual(self.post("/api/star", {"name": name, "on": True})[0], 400, name)
+        self.assertEqual(self.favs(), [])
+
+    def test_removing_a_logo_removes_its_star(self):
+        n = self.logo()
+        self.post("/api/star", {"name": n, "on": True})
+        self.assertEqual(self.post("/api/remove", {"kind": "logo", "name": n})[0], 200)
+        self.assertEqual(self.favs(), [])
+
+    def test_star_needs_the_token(self):
+        n = self.logo()
+        self.assertEqual(self.req("POST", "/api/star", {"name": n, "on": True}, token=None)[0], 403)
+        self.assertEqual(self.favs(), [])
 
 
 if __name__ == "__main__":
