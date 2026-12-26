@@ -1,2 +1,10 @@
 __pycache__/
 *.pyc
+
+# third-party clones kept next to the rice (each has its own .git)
+/SilentSDDM/
+/swaylock-animate/
+/crossgrub/
+
+# Claude Code worktrees
+/.claude/worktrees/
