@@ -211,8 +211,13 @@ repair_auto() {
         pf_would "$RICE_REPO/install.sh" --configs-only && did=1
     fi
 
-    # Placeholder leak means a deploy was interrupted
-    if grep -rql '__HOME__\|__THERMAL_ZONE__\|__PANEL_SCALE__' \
+    # Placeholder leak means a deploy was interrupted.
+    # The tokens are assembled at run time on purpose: install.sh's deploy_tree
+    # runs sed over every script it copies, so spelling a token out here would
+    # have it rewritten to the real home dir / "8" / "1" in the deployed copy,
+    # and the check would then match nearly any file.
+    local _t='__'
+    if grep -rql "${_t}HOME${_t}\|${_t}THERMAL_ZONE${_t}\|${_t}PANEL_SCALE${_t}" \
         "$HOME/.config/sway" "$HOME/.config/waybar" 2>/dev/null; then
         warn "unsubstituted placeholders found — redeploying configs"
         pf_would "$RICE_REPO/install.sh" --configs-only && did=1

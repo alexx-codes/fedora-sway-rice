@@ -16,7 +16,9 @@
 notify_fail() {
     local title="$1" body="${2:-}"
     notify-send -u critical -a "rice" "$title" "$body" 2>/dev/null || true
-    command -v systemd-cat >/dev/null 2>&1 \
+    # RICE_NO_JOURNAL=1 keeps the trail on stderr only (the test suites set it so their
+    # deliberate bad inputs don't bury real warnings in the user's journal).
+    [ -z "${RICE_NO_JOURNAL:-}" ] && command -v systemd-cat >/dev/null 2>&1 \
         && printf '%s: %s\n' "$title" "$body" | systemd-cat -t rice-key -p err \
         || printf 'rice-key: %s: %s\n' "$title" "$body" >&2
 }

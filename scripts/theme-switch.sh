@@ -231,6 +231,9 @@ apply_theme_wallpaper() {
     if command -v swww >/dev/null 2>&1 && swww query >/dev/null 2>&1; then
         swww img "$w" --resize crop >/dev/null 2>&1 || true
     elif command -v systemctl >/dev/null 2>&1; then
+        # reset-failed first: a manual restart counts toward the unit's start limit (5 in 10s), so a few
+        # quick switches would otherwise trip it and leave the unit failed.
+        timeout 10 systemctl --user reset-failed wallpaper-daemon.service >/dev/null 2>&1 || true
         timeout 10 systemctl --user restart wallpaper-daemon.service >/dev/null 2>&1 || true
     fi
     echo "wallpaper: $(basename "$w")"

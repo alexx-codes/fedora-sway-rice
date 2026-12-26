@@ -35,7 +35,7 @@ if [ ! -e "$wall" ]; then
 fi
 
 # Must match matugen/config.toml's output_path exactly. That file is a static
-# template — deploy_tree only substitutes __HOME__ into it, nothing else — so
+# template — deploy_tree only substitutes the home-dir placeholder into it — so
 # it always writes to the literal $HOME/.cache/rice, regardless of this
 # user's $XDG_CACHE_HOME. Reading the palette back through
 # ${XDG_CACHE_HOME:-...} would silently diverge from that on any machine

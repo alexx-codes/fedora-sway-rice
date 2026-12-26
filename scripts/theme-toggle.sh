@@ -72,6 +72,8 @@ if [ -n "$wall" ]; then
             --transition-duration 1.2 --transition-fps 60
     else
         # swaybg fallback path: the daemon reads wallpapers/current on start
+        # reset-failed first: rapid toggles would trip the unit's start limit (5 starts in 10s)
+        step wallpaper systemctl --user reset-failed wallpaper-daemon.service
         step wallpaper systemctl --user restart wallpaper-daemon.service
     fi
 else

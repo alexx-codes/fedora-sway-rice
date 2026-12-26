@@ -76,7 +76,9 @@ class SwitcherBase(unittest.TestCase):
                         RICE_CACHE_DIR=str(self.tmp / "cache"), RICE_WALLPAPER_DIR=str(self.tmp / "walls"),   # menu thumbnails: never the real ~/.cache
                         # rejected-theme cases call notify-send; a dead bus keeps
                         # the test run from popping real notifications on your desktop
-                        DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent")
+                        DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent",
+                        # the deliberate bad inputs below must not land in the real user journal
+                        RICE_NO_JOURNAL="1")
 
     def run_sw(self, *args):
         return subprocess.run([str(self.rice / "scripts/theme-switch.sh"), *args],
@@ -521,6 +523,17 @@ class TestWallpaperFollowsTheme(MenuBase):
         self.run_sw("--wallpaper", "on"); self.run_sw("nord")
         called = (self.tmp / "called").read_text()
         self.assertIn("systemctl --user restart wallpaper-daemon.service", called)
+
+    def test_the_restart_clears_the_start_limit_first(self):
+        # a manual restart counts toward the unit's 5-starts-in-10s limit; a few quick switches
+        # used to trip it ("start-limit-hit") and leave the background unit failed
+        (self.tmp / "bin/swww").unlink()
+        self.run_sw("--wallpaper", "on"); self.run_sw("nord")
+        lines = (self.tmp / "called").read_text().splitlines()
+        reset = "systemctl --user reset-failed wallpaper-daemon.service"
+        restart = "systemctl --user restart wallpaper-daemon.service"
+        self.assertIn(reset, lines)
+        self.assertLess(lines.index(reset), lines.index(restart))
 
     def test_with_swww_running_it_uses_swww_instead_of_restarting_anything(self):
         self.run_sw("--wallpaper", "on"); self.run_sw("nord")
