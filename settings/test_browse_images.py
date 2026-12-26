@@ -11,6 +11,7 @@ import json
 import os
 import shutil
 import urllib.error
+import urllib.parse
 import io
 import subprocess
 import tempfile
@@ -604,160 +605,105 @@ class TestMoreSources(Base):
         self.assertNotIn("*;", csp.replace("*.", ""))
 
 
-class TestGoogle(Base):
-    """Google Images through the official API: keys stay server-side, downloads are locked down."""
-    KEY, CX = "AIzaSECRETKEY123", "cx123:abc"
+class TestDrop(Base):
+    """Files dropped on the Drop tab: type sniffed from the bytes, optional automatic cut-out."""
 
-    def keys(self):
-        (self.rice / "google.env").write_text(f'# comment\nGOOGLE_API_KEY={self.KEY}\nGOOGLE_CX="{self.CX}"\n')
+    def up(self, data, kind="logo", name="pic.png", cutout=None, token="auto"):
+        import http.client
+        q = f"/api/upload?kind={kind}&name={urllib.parse.quote(name)}" + (f"&cutout={cutout}" if cutout is not None else "")
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
+        h = {"Content-Type": "application/octet-stream"}
+        if token == "auto":
+            h["X-Token"] = self.tok
+        c.request("POST", q, body=data, headers=h)
+        r = c.getresponse()
+        body = r.read()
+        c.close()
+        return r.status, body
 
-    def api(self, items):
-        seen = []
+    def fake_rembg(self):
+        d = self.tmp / "bin"; d.mkdir()
+        cutout = alpha_png(self.tmp / "cutout.png")
+        (d / "rembg").write_text(f'#!/bin/sh\ncp "{cutout}" "$5"\n'); (d / "rembg").chmod(0o755)
+        old = os.environ.get("PATH", "")
+        os.environ["PATH"] = f"{d}:{old}"
+        self.addCleanup(os.environ.__setitem__, "PATH", old)
+        os.environ["RICE_REMBG_VENV"] = str(self.tmp / "none")
 
-        def get(url, limit=0):
-            seen.append(url)
-            return json.dumps({"items": items}).encode()
-        self.m.http_get = get
-        return seen
-
-    def item(self, n, link=None, thumb=None):
-        return {"title": f"pic {n}", "link": link or f"https://img.example.org/{n}.png",
-                "image": {"thumbnailLink": thumb or f"https://encrypted-tbn0.gstatic.com/{n}", "width": 1920, "height": 1080,
-                          "contextLink": f"https://example.org/page/{n}"}}
-
-    def search(self, **kw):
-        body = {"kind": "wall", "q": "nord wallpaper", "source": "google", "page": 1}
-        body.update(kw)
-        return self.req("POST", "/api/search", body)
-
-    def test_without_keys_it_explains_how_to_set_up(self):
-        s, b = self.search()
-        self.assertEqual(s, 400)
-        self.assertIn("google.env", json.loads(b)["error"])
-        self.assertFalse(json.loads(self.req("POST", "/api/info", {})[1])["google"])
-
-    def test_keys_come_from_the_file_and_the_page_never_sees_them_or_the_full_url(self):
-        self.keys()
-        seen = self.api([self.item(1), self.item(2, link="http://plain.example/x.png"), self.item(3, thumb="javascript:alert(1)")])
-        s, b = self.search()
+    def test_dropped_wallpaper_is_saved_under_a_safe_name_with_the_sniffed_type(self):
+        s, b = self.up(PNG, kind="wall", name="../../My Pic!.jpg")     # wrong extension, hostile name
         self.assertEqual(s, 200, b)
-        j = json.loads(b)
-        self.assertEqual([i["title"] for i in j["items"]], ["pic 1"])          # http and non-https dropped
-        self.assertNotIn(self.KEY, b.decode())
-        self.assertNotIn("img.example.org", b.decode())                         # only an id is sent to the page
-        self.assertIn("key=" + self.KEY, seen[0])
-        self.assertIn("searchType=image", seen[0]); self.assertIn("safe=active", seen[0])
-        self.assertTrue(json.loads(self.req("POST", "/api/info", {})[1])["google"])
+        f = json.loads(b)["file"]
+        self.assertRegex(f, r"^drop-[\w-]+-[0-9a-f]{6}\.png$")           # .png from the bytes, not .jpg
+        self.assertEqual((self.rice / "wallpapers" / f).read_bytes(), PNG)
+        self.assertEqual([p.name for p in self.rice.rglob("*") if p.is_file()], [f])
 
-    def test_paging_and_the_100_result_limit(self):
-        self.keys(); seen = self.api([self.item(1)])
-        self.search(page=3)
-        self.assertIn("start=21", seen[0])
-        self.assertEqual(json.loads(self.search(page=12)[1])["items"], [])      # start 111 would be refused by Google
+    def test_only_real_png_jpeg_webp_are_accepted(self):
+        for data in (b"<html>x</html>", b"<svg xmlns='http://www.w3.org/2000/svg'/>", b"GIF89a....", b"MZ\x90\x00exe", b"x"):
+            s, b = self.up(data, name="evil.png")
+            self.assertEqual(s, 400, data)
+            self.assertIn("not a PNG", json.loads(b)["error"])
+        self.assertEqual([p for p in self.rice.rglob("*") if p.is_file()], [])
 
-    def test_google_error_text_never_leaks_the_key(self):
-        self.keys()
+    def test_token_size_and_kind_are_enforced(self):
+        self.assertEqual(self.up(PNG, token=None)[0], 403)
+        self.assertEqual(self.up(b"")[0], 413)
+        self.m.MAX_UPLOAD = 10
+        self.assertEqual(self.up(PNG)[0], 413)
+        self.m.MAX_UPLOAD = 30_000_000
+        self.assertEqual(self.up(PNG, kind="../x")[0], 400)
 
-        def boom(url, limit=0):
-            raise urllib.error.HTTPError(url, 403, "x", {}, io.BytesIO(json.dumps({"error": {"message": f"bad key {self.KEY}"}}).encode()))
-        self.m.http_get = boom
-        s, b = self.search()
-        self.assertEqual(s, 400)
-        self.assertNotIn(self.KEY, b.decode())
-        self.assertIn("Google said", json.loads(b)["error"])
-
-    def test_add_uses_the_cached_link_and_sniffs_the_real_type(self):
-        self.keys(); self.api([self.item(1)])
-        gid = json.loads(self.search()[1])["items"][0]["id"]
-        got = []
-        self.m.fetch_public = lambda url, limit=0: (got.append(url) or PNG)
-        s, b = self.req("POST", "/api/add", {"kind": "wall", "source": "google", "id": gid, "label": "x"})
-        self.assertEqual(s, 200, b)
-        self.assertEqual(got, ["https://img.example.org/1.png"])
-        self.assertTrue((self.rice / f"wallpapers/google-{gid}.png").is_file())
-
-    def test_add_refuses_unknown_ids_and_urls_sent_by_the_page(self):
-        for body in ({"id": "0123456789ab"}, {"id": "https://evil.example/x.png"}, {"id": "../../x"}):
-            s, b = self.req("POST", "/api/add", dict({"kind": "wall", "source": "google", "label": "x", "url": "https://evil.example/y.png"}, **body))
-            self.assertEqual(s, 400, b)
-
-    def test_sniffing_rejects_html_and_svg_pretending_to_be_images(self):
-        for data in (b"<html>nope</html>", b"<svg xmlns='http://www.w3.org/2000/svg'/>", b"GIF89a....", b""):
-            with self.assertRaises(ValueError):
-                self.m.sniff_ext(data)
-        self.assertEqual(self.m.sniff_ext(PNG), ".png")
-        self.assertEqual(self.m.sniff_ext(b"\xff\xd8\xff\xe0xxxx"), ".jpg")
-        self.assertEqual(self.m.sniff_ext(b"RIFF\x00\x00\x00\x00WEBPVP8 "), ".webp")
-
-    def test_fetch_only_plain_https_on_port_443(self):
-        for url in ("http://example.org/a.png", "file:///etc/passwd", "https://example.org:8080/a.png",
-                    "https://user:pw@example.org/a.png", "ftp://example.org/a.png", "https:///a.png"):
-            with self.assertRaises(ValueError, msg=url):
-                self.m.fetch_public(url)
-
-    def test_fetch_refuses_private_addresses_even_when_dns_says_public(self):
-        import http.client as hc
-        for ip in ("127.0.0.1", "10.1.2.3", "192.168.0.9", "169.254.169.254", "::1", "fd00::1"):
-            class FakeSock:
-                def getpeername(self, ip=ip): return (ip, 443)
-                def close(self): pass
-            orig = hc.HTTPSConnection.connect
-            hc.HTTPSConnection.connect = lambda c, fs=FakeSock: setattr(c, "sock", fs())
-            try:
-                with self.assertRaises(ValueError, msg=ip):
-                    self.m._PublicHTTPS("example.org").connect()
-            finally:
-                hc.HTTPSConnection.connect = orig
-
-    def test_fetch_follows_redirects_but_rechecks_each_hop(self):
-        hops = []
-
-        class Resp:
-            def __init__(s, status, loc=None, body=b""): s.status, s._loc, s._b = status, loc, body
-            def getheader(s, n): return s._loc
-            def read(s, n): return s._b[:n]
-
-        script = [Resp(302, "http://169.254.169.254/latest"), ]
-
-        class Conn:
-            def __init__(s, host, timeout=0): hops.append(host)
-            def request(s, *a, **k): pass
-            def getresponse(s): return script.pop(0)
-            def close(s): pass
-        self.m._PublicHTTPS = Conn
-        with self.assertRaises(ValueError):             # the redirect target is plain http: refused before any connect
-            self.m.fetch_public("https://example.org/a.png")
-        self.assertEqual(hops, ["example.org"])
-        script[:] = [Resp(302, "/b.png"), Resp(200, body=PNG)]
-        self.assertEqual(self.m.fetch_public("https://example.org/a.png"), PNG)
-
-    def test_fetch_caps_size(self):
-        class Resp:
-            status = 200
-            def getheader(s, n): return None
-            def read(s, n): return b"x" * n
-        class Conn:
-            def __init__(s, *a, **k): pass
-            def request(s, *a, **k): pass
-            def getresponse(s): return Resp()
-            def close(s): pass
-        self.m._PublicHTTPS = Conn
-        with self.assertRaises(ValueError):
-            self.m.fetch_public("https://example.org/a.png", limit=100)
-
-    def test_csp_allows_google_thumbnails_only_from_gstatic(self):
-        import urllib.request
-        csp = urllib.request.urlopen(f"http://127.0.0.1:{self.port}/?t={self.tok}").headers["Content-Security-Policy"]
-        self.assertIn("https://*.gstatic.com", csp)
-        self.assertNotIn("googleusercontent", csp)
+    def test_the_host_check_covers_uploads(self):
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", self.port)
+        c.request("POST", "/api/upload?kind=wall", body=PNG, headers={"X-Token": self.tok, "Host": "evil.example"})
+        self.assertEqual(c.getresponse().status, 403)
 
     @unittest.skipUnless(shutil.which("magick") or shutil.which("convert"), "ImageMagick needed")
-    def test_a_google_logo_gets_a_g_prefixed_name(self):
-        self.keys(); self.api([self.item(1)])
-        gid = json.loads(self.search(kind="logo")[1])["items"][0]["id"]
-        self.m.fetch_public = lambda url, limit=0: PNG
-        j = json.loads(self.req("POST", "/api/add", {"kind": "logo", "source": "google", "id": gid, "label": "Aizen"})[1])
-        self.assertEqual(j["file"], f"aizen-g{gid}.jpg")
+    def test_dropped_logo_is_cut_out_automatically_when_set_up(self):
+        self.fake_rembg()
+        s, b = self.up(PNG, name="Aizen Pose.png")
+        self.assertEqual(s, 200, b)
+        j = json.loads(b)
+        self.assertRegex(j["file"], r"^aizen-pose-u[0-9a-f]{10}\.png$")
+        self.assertEqual(j["note"], "cut out")
+        self.assertEqual(self.up(PNG, name="Aizen Pose.png")[0], 200)
+        self.assertEqual(json.loads(self.up(PNG, name="Aizen Pose.png")[1])["note"], "already added")
+
+    @unittest.skipUnless(shutil.which("magick") or shutil.which("convert"), "ImageMagick needed")
+    def test_an_already_transparent_drop_skips_the_remover(self):
+        self.fake_rembg()
+        j = json.loads(self.up(alpha_png(self.tmp / "t.png").read_bytes(), name="miku.png")[1])
+        self.assertEqual(j["note"], "transparent")          # automatic mode: nothing to cut out
+        self.assertTrue(j["file"].endswith(".png"))
+
+    @unittest.skipUnless(shutil.which("magick") or shutil.which("convert"), "ImageMagick needed")
+    def test_without_the_remover_a_drop_is_still_added_and_forcing_it_explains(self):
+        os.environ["RICE_REMBG_VENV"] = str(self.tmp / "none")
+        old = os.environ["PATH"]; os.environ["PATH"] = "/usr/bin:/bin"
+        self.addCleanup(os.environ.__setitem__, "PATH", old)
+        if shutil.which("rembg"):
+            self.skipTest("a real rembg is installed")
+        s, b = self.up(PNG, name="a.png")
+        self.assertEqual((s, json.loads(b)["file"][-4:]), (200, ".jpg"))
+        s, b = self.up(PNG, name="b.png", cutout="true")
+        self.assertEqual(s, 400)
+        self.assertIn("setup-cutout.sh", json.loads(b)["error"])
+
+    @unittest.skipUnless(shutil.which("magick") or shutil.which("convert"), "ImageMagick needed")
+    def test_cutout_false_leaves_the_picture_alone(self):
+        self.fake_rembg()
+        j = json.loads(self.up(PNG, name="x.png", cutout="false")[1])
+        self.assertTrue(j["file"].endswith(".jpg"))
+
+    def test_the_page_has_a_drop_tab_and_allows_blob_previews_but_google_is_gone(self):
+        import urllib.request
+        r = urllib.request.urlopen(f"http://127.0.0.1:{self.port}/?t={self.tok}")
+        page, csp = r.read().decode(), r.headers["Content-Security-Policy"]
+        self.assertIn("Drop images here", page)
+        self.assertIn("blob:", csp)
+        self.assertNotIn("gstatic", csp)
+        self.assertNotIn("googleapis", page.lower())
 
 
 if __name__ == "__main__":
