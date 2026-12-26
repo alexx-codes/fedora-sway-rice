@@ -222,8 +222,9 @@ apply_theme() { # apply_theme <slug> <reload: 1|0>
     echo "applied $name"
 }
 
-pick_with_rofi() {
+pick_with_rofi() { # pick_with_rofi <reload: 1|0>
     require_cmd rofi
+    local reload="${1:-1}"
     local cur idx i=0 sel=0 slug name mark labels=() slugs_arr=()
     cur=$(current)
     while IFS=$'\t' read -r slug name mark; do
@@ -241,7 +242,7 @@ pick_with_rofi() {
         | rofi -dmenu -i -p "Theme" -format i -selected-row "$sel" \
                -no-custom -theme-str 'window {width: 24em;}') || return 0
     [ -n "$idx" ] || return 0
-    apply_theme "${slugs_arr[$idx]}" 1
+    apply_theme "${slugs_arr[$idx]}" "$reload"
 }
 
 main() {
@@ -259,7 +260,7 @@ main() {
         esac
         shift
     done
-    if [ -n "$name" ]; then apply_theme "$name" "$reload"; else pick_with_rofi; fi
+    if [ -n "$name" ]; then apply_theme "$name" "$reload"; else pick_with_rofi "$reload"; fi
 }
 
 main "$@"

@@ -50,7 +50,9 @@ class TestPalettes(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
-class TestSwitcher(unittest.TestCase):
+class SwitcherBase(unittest.TestCase):
+    """A throwaway RICE_DIR + config dir, and run_sw() to call the script."""
+
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, True)
@@ -77,6 +79,8 @@ class TestSwitcher(unittest.TestCase):
     def colors(self) -> str:
         return (self.rice / "theme/colors.env").read_text()
 
+
+class TestSwitcher(SwitcherBase):
     def test_fresh_default_is_ashfall(self):
         self.assertEqual(self.run_sw("--current").stdout.strip(), "ashfall")
 
@@ -187,6 +191,132 @@ class TestSwitcher(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertNotEqual(self.run_sw("--no-reload", name).returncode, 0)
         self.assertEqual(self.colors(), before)
+
+
+FAKE_ROFI = """#!/usr/bin/env bash
+# Stands in for rofi -dmenu: records its args and the menu rows, then "picks"
+# FAKE_ROFI_PICK (a row index). FAKE_ROFI_PICK unset = the user pressed Esc.
+printf '%s\\n' "$@" > "$FAKE_ROFI_LOG.args"
+cat > "$FAKE_ROFI_LOG.rows"
+[ -n "${FAKE_ROFI_PICK:-}" ] || exit 1
+echo "$FAKE_ROFI_PICK"
+"""
+
+
+class TestMenus(SwitcherBase):
+    """The keybinds open rofi menus; drive them with a fake rofi."""
+
+    def setUp(self):
+        super().setUp()
+        bindir = self.tmp / "bin"
+        bindir.mkdir()
+        (bindir / "rofi").write_text(FAKE_ROFI)
+        (bindir / "rofi").chmod(0o755)
+        self.log = self.tmp / "rofi"
+        self.env.update(PATH=f"{bindir}:{os.environ['PATH']}", FAKE_ROFI_LOG=str(self.log))
+
+    def menu(self, *args, pick=None):
+        env = dict(self.env)
+        env.pop("FAKE_ROFI_PICK", None)
+        if pick is not None:
+            env["FAKE_ROFI_PICK"] = str(pick)
+        return subprocess.run([str(self.rice / "scripts/theme-switch.sh"), *args],
+                              env=env, capture_output=True, text=True)
+
+    def rows(self):
+        return Path(str(self.log) + ".rows").read_text().splitlines()
+
+    def test_theme_menu_lists_every_theme_and_marks_the_current(self):
+        self.menu("--no-reload")
+        rows = self.rows()
+        self.assertEqual(len(rows), len(THEMES))
+        self.assertEqual([r for r in rows if r.startswith("●")], ["●  Ashfall"])
+        args = Path(str(self.log) + ".args").read_text()
+        self.assertIn("-selected-row\n" + str(next(i for i, r in enumerate(rows) if r.startswith("●"))), args)
+
+    def test_theme_menu_pick_applies_that_theme(self):
+        want = [l.split("\t")[0] for l in self.run_sw("--list").stdout.splitlines()]
+        idx = want.index("nord")
+        r = self.menu("--no-reload", pick=idx)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.run_sw("--current").stdout.strip(), "nord")
+        self.assertIn("NAME=", self.colors())
+
+    def test_theme_menu_escape_changes_nothing(self):
+        before = self.colors()
+        r = self.menu("--no-reload")
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(self.colors(), before)
+        self.assertEqual(self.run_sw("--current").stdout.strip(), "ashfall")
+
+    def test_no_reload_applies_to_the_menu_path_too(self):
+        # --no-reload must stop the menu from touching running apps. A fake
+        # pkill/gsettings/swaymsg on PATH would be called if it did not.
+        bindir = self.tmp / "bin"
+        for tool in ("pkill", "gsettings", "swaymsg", "swaync-client", "qs", "notify-send"):
+            (bindir / tool).write_text(f'#!/bin/sh\necho {tool} >> "{self.tmp}/called"\n')
+            (bindir / tool).chmod(0o755)
+        self.menu("--no-reload", pick=3)
+        called = (self.tmp / "called")
+        self.assertFalse(called.exists() and called.read_text().strip(),
+                         "reload tools were called with --no-reload: " +
+                         (called.read_text() if called.exists() else ""))
+
+    def test_logo_menu_lists_all_logos_and_pick_sets_one(self):
+        ids = [l.split("\t")[0] for l in self.run_sw("--logos").stdout.splitlines()]
+        r = self.menu("--logo", pick=ids.index("rose-pine"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(self.rows()), len(ids))
+        if shutil.which("magick") or shutil.which("convert"):
+            png = (self.cfg / "fastfetch/images/theme-logo.png").read_bytes()
+            self.assertTrue(png.startswith(b"\x89PNG"))
+
+    def test_logo_menu_escape_changes_nothing(self):
+        self.menu("--logo")
+        self.assertFalse((self.cfg / "fastfetch/images/theme-logo.png").exists())
+        self.assertEqual(self.ff.read_text().count("img4.png"), 1)
+
+
+class TestKeybinds(unittest.TestCase):
+    def test_both_binds_exist_in_sway_config_and_tsv(self):
+        conf = (REPO / "config/sway/keybinds.conf").read_text()
+        tsv = (REPO / "keybinds.tsv").read_text()
+        for key, cmd in (("$mod+Shift+t", "theme-switch.sh"), ("$mod+Ctrl+t", "theme-switch.sh --logo")):
+            with self.subTest(key=key):
+                self.assertRegex(conf, rf"(?m)^bindsym {re.escape(key)} exec \S*{re.escape(cmd)}$")
+                self.assertIn(key + "\t", tsv)
+
+    def test_no_key_is_bound_twice(self):
+        seen = {}
+        for f in sorted((REPO / "config/sway").glob("*.conf")) + [REPO / "config/sway/config"]:
+            for line in f.read_text().splitlines():
+                m = re.match(r"\s*bindsym\s+(?:--\S+\s+)*(\S+)\s", line)
+                if m:
+                    seen.setdefault(m.group(1).lower(), []).append(f.name)
+        dupes = {k: v for k, v in seen.items() if len(v) > 1}
+        self.assertEqual(dupes, {})
+
+    def test_keybinds_conf_is_in_sync_with_the_tsv(self):
+        # Regenerate in a scratch copy (the generator writes files) and compare
+        # with what is committed, so a hand-edited conf or a forgotten re-run fails.
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "scripts").mkdir()
+            shutil.copy(REPO / "scripts/keybinds-gen.py", d / "scripts")
+            shutil.copy(REPO / "keybinds.tsv", d)
+            shutil.copytree(REPO / "config/sway", d / "config/sway")
+            r = subprocess.run(["python3", "-I", str(d / "scripts/keybinds-gen.py")],
+                               capture_output=True, text=True, cwd=d)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            for rel in ("config/sway/keybinds.conf", "config/sway/KEYBINDS.md"):
+                self.assertEqual((d / rel).read_text(), (REPO / rel).read_text(),
+                                 f"{rel} is stale: run ./scripts/keybinds-gen.py")
+
+    def test_scripts_are_executable_and_parse(self):
+        for rel in ("scripts/theme-switch.sh", "install.sh"):
+            with self.subTest(script=rel):
+                self.assertTrue(os.access(REPO / rel, os.X_OK))
+                self.assertEqual(subprocess.run(["bash", "-n", str(REPO / rel)]).returncode, 0)
 
 
 if __name__ == "__main__":
