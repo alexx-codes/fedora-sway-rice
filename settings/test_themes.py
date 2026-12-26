@@ -65,7 +65,10 @@ class TestSwitcher(unittest.TestCase):
         self.ff = self.cfg / "fastfetch/config.jsonc"
         self.ff.write_text('{"logo": {\n  "source": "~/.config/fastfetch/images/img4.png",\n  "type": "kitty-direct"\n}}\n')
         self.env = dict(os.environ, RICE_DIR=str(self.rice),
-                        XDG_CONFIG_HOME=str(self.cfg), PATH=os.environ["PATH"])
+                        XDG_CONFIG_HOME=str(self.cfg), PATH=os.environ["PATH"],
+                        # rejected-theme cases call notify-send; a dead bus keeps
+                        # the test run from popping real notifications on your desktop
+                        DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent")
 
     def run_sw(self, *args):
         return subprocess.run([str(self.rice / "scripts/theme-switch.sh"), *args],
@@ -123,6 +126,31 @@ class TestSwitcher(unittest.TestCase):
         self.assertNotEqual(logo.read_bytes(), first)
         self.assertIn("img4.png", (self.cfg / "fastfetch/config.jsonc.pre-switcher").read_text())
         self.assertFalse(list((self.cfg / "fastfetch/images").glob("*.tmp.*")))
+
+    def test_logos_lists_theme_defaults_and_extras(self):
+        ids = [l.split("\t")[0] for l in self.run_sw("--logos").stdout.splitlines()]
+        extras = sorted((REPO / "themes/logos/more").glob("*.jpg"))
+        self.assertGreaterEqual(len(extras), 10)
+        self.assertEqual(sorted(i for i in ids if i.startswith("more/")),
+                         sorted(f"more/{p.stem}" for p in extras))
+        for p in THEMES:
+            self.assertIn(p.stem, ids)
+
+    @unittest.skipUnless(shutil.which("magick") or shutil.which("convert"), "ImageMagick needed")
+    def test_logo_picker_sets_an_extra_and_theme_switch_restores_default(self):
+        logo = self.cfg / "fastfetch/images/theme-logo.png"
+        extra = sorted((REPO / "themes/logos/more").glob("*.jpg"))[0]
+        self.assertEqual(self.run_sw("--logo", f"more/{extra.stem}").returncode, 0)
+        picked = logo.read_bytes()
+        self.assertTrue(picked.startswith(b"\x89PNG"))
+        self.run_sw("--no-reload", "nord")
+        self.assertNotEqual(logo.read_bytes(), picked)
+
+    def test_logo_picker_refuses_bad_ids(self):
+        for bad in ("../scripts/theme-gen", "more/../../x", "/etc/passwd", "nope", "more/nope", "a/b"):
+            with self.subTest(id=bad):
+                self.assertNotEqual(self.run_sw("--logo", bad).returncode, 0)
+        self.assertFalse((self.cfg / "fastfetch/images/theme-logo.png").exists())
 
     def test_theme_without_a_logo_leaves_fastfetch_alone(self):
         (self.rice / "themes/logos/nord.jpg").unlink()

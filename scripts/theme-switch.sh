@@ -5,6 +5,9 @@
 #     theme-switch.sh <name>       # apply one directly, e.g. nord
 #     theme-switch.sh --list       # slug<TAB>Name, current one marked with *
 #     theme-switch.sh --current    # slug of the active theme
+#     theme-switch.sh --logo       # rofi menu of terminal anime logos (any theme's)
+#     theme-switch.sh --logo <id>  # set one directly: nord, or more/bleach-ml3lq8
+#     theme-switch.sh --logos      # id<TAB>label for every logo
 #     theme-switch.sh --no-reload  # (with a name) write files only: don't touch
 #                                  #  running apps or gsettings. For testing.
 #
@@ -56,6 +59,78 @@ list_themes() {
         mark=" "; [ "$s" = "$cur" ] && mark="*"
         printf '%s\t%s\t%s\n' "$s" "${name:-$s}" "$mark"
     done
+}
+
+# set_logo <image.jpg> — make this the anime girl fastfetch prints when a
+# terminal opens. fastfetch's kitty-direct hands kitty the FILE PATH and
+# declares it PNG, so a JPG shows up as blank space: the jpg stays the source of
+# truth in the repo and is converted to PNG here (ImageMagick). The fastfetch
+# config is pointed at that one fixed path ONCE (original saved as
+# config.jsonc.pre-switcher; your old image is never touched). Only terminals
+# opened after the switch show the new logo. Returns non-zero if it could not.
+set_logo() {
+    local logo="$1" ffdir="$CFG/fastfetch" im=""
+    command -v magick >/dev/null 2>&1 && im=magick
+    [ -z "$im" ] && command -v convert >/dev/null 2>&1 && im=convert
+    [ -f "$logo" ] && [ -f "$ffdir/config.jsonc" ] && [ -n "$im" ] || return 1
+    mkdir -p "$ffdir/images"
+    if "$im" "$logo" -strip "PNG24:$ffdir/images/theme-logo.tmp.$$.png" 2>/dev/null; then
+        mv -f "$ffdir/images/theme-logo.tmp.$$.png" "$ffdir/images/theme-logo.png"
+        if ! grep -q 'images/theme-logo.png' "$ffdir/config.jsonc"; then
+            [ -e "$ffdir/config.jsonc.pre-switcher" ] || cp "$ffdir/config.jsonc" "$ffdir/config.jsonc.pre-switcher" 2>/dev/null || true
+            sed -i -E "s|(\"source\"[[:space:]]*:[[:space:]]*\")[^\"]*(\")|\1$ffdir/images/theme-logo.png\2|" "$ffdir/config.jsonc" 2>/dev/null || true
+        fi
+        return 0
+    fi
+    rm -f "$ffdir/images/theme-logo.tmp.$$.png"
+    return 1
+}
+
+# list_logos — "id<TAB>label" for every logo. id is a theme slug (that theme's
+# default) or more/<name> (the extras in themes/logos/more/).
+logo_series() {
+    case "$1" in
+        bleach) echo "Bleach" ;; franxx) echo "Darling in the FranXX" ;;
+        bunnygirl) echo "Bunny Girl Senpai" ;; married) echo "More Than a Married Couple" ;;
+        jjk) echo "Jujutsu Kaisen" ;; *) echo "$1" ;;
+    esac
+}
+list_logos() {
+    local f s n name series
+    for s in $(slugs); do
+        [ -f "$RICE/themes/logos/$s.jpg" ] || continue
+        name=$(env_get "$THEMES/$s.env" NAME)
+        printf '%s\t%s\n' "$s" "${name:-$s} theme (default)"
+    done
+    for f in "$RICE"/themes/logos/more/*.jpg; do
+        [ -f "$f" ] || continue
+        n=$(basename "$f" .jpg); series=$(logo_series "${n%%-*}")
+        printf 'more/%s\t%s · %s\n' "$n" "$series" "${n#*-}"
+    done
+}
+
+apply_logo() { # apply_logo <id>
+    local id="$1" f
+    case "$id" in ""|*..*|/*) notify_fail "Logo not applied" "Invalid logo: '$id'"; return 1 ;; esac
+    case "$id" in more/*) f="$RICE/themes/logos/$id.jpg" ;; */*) notify_fail "Logo not applied" "Invalid logo: '$id'"; return 1 ;; *) f="$RICE/themes/logos/$id.jpg" ;; esac
+    [ -f "$f" ] || { notify_fail "Logo not applied" "No such logo: $id"; return 1; }
+    if ! set_logo "$f"; then
+        notify_fail "Logo not applied" "needs ImageMagick (magick/convert) and ~/.config/fastfetch/config.jsonc"
+        return 1
+    fi
+    notify-send -a "theme" "Terminal logo" "$id — open a new terminal to see it" 2>/dev/null || true
+    echo "logo set to $id"
+}
+
+pick_logo_with_rofi() {
+    require_cmd rofi
+    local ids=() labels=() id label idx
+    while IFS=$'\t' read -r id label; do ids+=("$id"); labels+=("$label"); done < <(list_logos)
+    if [ ${#ids[@]} -eq 0 ]; then notify_fail "No logos found" "Expected images in $RICE/themes/logos"; return 1; fi
+    idx=$(printf '%s\n' "${labels[@]}" | rofi -dmenu -i -p "Logo" -format i -no-custom \
+          -theme-str 'window {width: 30em;}') || return 0
+    [ -n "$idx" ] || return 0
+    apply_logo "${ids[$idx]}"
 }
 
 apply_theme() { # apply_theme <slug> <reload: 1|0>
@@ -115,29 +190,8 @@ apply_theme() { # apply_theme <slug> <reload: 1|0>
         cp "$RICE/theme/kitty.conf" "$CFG/kitty/current-theme.conf" 2>/dev/null || true
     fi
 
-    # Terminal logo: the anime girl fastfetch prints when a terminal opens.
-    # themes/logos/<slug>.jpg is that theme's image; no file, no change.
-    # fastfetch's kitty-direct hands kitty the FILE PATH and declares it PNG,
-    # so a JPG shows up as blank space. The jpg stays the source of truth in
-    # the repo and is converted to PNG here (ImageMagick). The fastfetch config
-    # is pointed at that one fixed path ONCE (original saved as
-    # config.jsonc.pre-switcher; your old image is never touched). Only
-    # terminals opened after the switch show the new logo.
-    local logo="$RICE/themes/logos/$slug.jpg" ffdir="$CFG/fastfetch" im=""
-    command -v magick >/dev/null 2>&1 && im=magick
-    [ -z "$im" ] && command -v convert >/dev/null 2>&1 && im=convert
-    if [ -f "$logo" ] && [ -f "$ffdir/config.jsonc" ] && [ -n "$im" ]; then
-        mkdir -p "$ffdir/images"
-        if "$im" "$logo" -strip "PNG24:$ffdir/images/theme-logo.tmp.$$.png" 2>/dev/null; then
-            mv -f "$ffdir/images/theme-logo.tmp.$$.png" "$ffdir/images/theme-logo.png"
-            if ! grep -q 'images/theme-logo.png' "$ffdir/config.jsonc"; then
-                [ -e "$ffdir/config.jsonc.pre-switcher" ] || cp "$ffdir/config.jsonc" "$ffdir/config.jsonc.pre-switcher" 2>/dev/null || true
-                sed -i -E "s|(\"source\"[[:space:]]*:[[:space:]]*\")[^\"]*(\")|\1$ffdir/images/theme-logo.png\2|" "$ffdir/config.jsonc" 2>/dev/null || true
-            fi
-        else
-            rm -f "$ffdir/images/theme-logo.tmp.$$.png"
-        fi
-    fi
+    # Terminal logo for this theme (no themes/logos/<slug>.jpg: no change).
+    set_logo "$RICE/themes/logos/$slug.jpg" || true
 
     local icons gtk scheme
     icons=$(env_get "$src" ICON_THEME)
@@ -194,8 +248,10 @@ main() {
         case "$1" in
             --list)      list_themes; return 0 ;;
             --current)   current; return 0 ;;
+            --logos)     list_logos; return 0 ;;
+            --logo)      shift; if [ $# -gt 0 ]; then apply_logo "$1"; else pick_logo_with_rofi; fi; return $? ;;
             --no-reload) reload=0 ;;
-            -h|--help)   sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
+            -h|--help)   sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
             -*)          echo "unknown option: $1" >&2; return 2 ;;
             *)           name="$1" ;;
         esac

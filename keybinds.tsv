@@ -114,3 +114,4 @@ Session & power	lid:on	switch,locked,hide	exec ~/.config/rice/scripts/lid.sh clo
 Session & power	lid:off	switch,locked,hide	exec ~/.config/rice/scripts/lid.sh open	-
 Session & power	Resize mode: h/j/k/l or arrows	doc	-	Shrink/grow the window; Enter or Escape leaves resize mode
 Theme	$mod+Shift+t	-	exec ~/.config/rice/scripts/theme-switch.sh	Pick a theme from a menu (manual only, nothing switches on its own)
+Theme	$mod+Ctrl+t	-	exec ~/.config/rice/scripts/theme-switch.sh --logo	Pick a terminal anime logo from a menu (any theme's; manual only)

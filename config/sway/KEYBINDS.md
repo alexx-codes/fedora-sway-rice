@@ -90,6 +90,7 @@
 | Keys | Action |
 |------|--------|
 | `$mod+Shift+t` | Pick a theme from a menu (manual only, nothing switches on its own) |
+| `$mod+Ctrl+t` | Pick a terminal anime logo from a menu (any theme's; manual only) |
 
 ## Session & power
 
