@@ -199,7 +199,11 @@ apply_theme() { # apply_theme <slug> <reload: 1|0>
     if [ -f "$CFG/kitty/current-theme.conf" ]; then
         [ -e "$CFG/kitty/current-theme.conf.pre-switcher" ] \
             || cp "$CFG/kitty/current-theme.conf" "$CFG/kitty/current-theme.conf.pre-switcher" 2>/dev/null || true
-        cp "$RICE/theme/kitty.conf" "$CFG/kitty/current-theme.conf" 2>/dev/null || true
+        # a theme may ship its own kitty file (themes/kitty/<slug>.conf, used verbatim);
+        # otherwise kitty gets the one generated from the palette
+        local kitty_src="$RICE/themes/kitty/$slug.conf"
+        [ -f "$kitty_src" ] || kitty_src="$RICE/theme/kitty.conf"
+        cp "$kitty_src" "$CFG/kitty/current-theme.conf" 2>/dev/null || true
     fi
 
     # Terminal logo for this theme (no themes/logos/<slug>.png|jpg: no change).

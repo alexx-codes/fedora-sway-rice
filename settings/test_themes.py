@@ -174,6 +174,24 @@ class TestSwitcher(SwitcherBase):
         self.assertEqual(self.run_sw("--logo", "more/mine-1").returncode, 0)
         self.assertTrue((self.cfg / "fastfetch/images/theme-logo.png").read_bytes().startswith(b"\x89PNG"))
 
+    def test_original_theme_restores_your_kitty_file_and_logo_exactly(self):
+        original = (REPO / "themes/kitty/original.conf").read_text()
+        kitty = self.cfg / "kitty/current-theme.conf"
+        self.run_sw("--no-reload", "nord")
+        self.assertNotEqual(kitty.read_text(), original, "nord should get a generated kitty theme")
+        self.assertEqual(self.run_sw("--no-reload", "original").returncode, 0)
+        self.assertEqual(kitty.read_text(), original)          # verbatim, not regenerated
+        self.assertEqual(self.run_sw("--current").stdout.strip(), "original")
+        if shutil.which("magick"):
+            dims = lambda p: subprocess.run(["magick", "identify", "-format", "%wx%h", str(p)],
+                                            capture_output=True, text=True).stdout
+            self.assertEqual(dims(self.cfg / "fastfetch/images/theme-logo.png"),
+                             dims(REPO / "themes/logos/original.png"))
+
+    def test_original_is_listed_with_its_name(self):
+        rows = [l.split("\t") for l in self.run_sw("--list").stdout.splitlines()]
+        self.assertIn(["original", "Original", " "], rows)
+
     def test_theme_without_a_logo_leaves_fastfetch_alone(self):
         (self.rice / "themes/logos/nord.png").unlink()
         before = self.ff.read_text()

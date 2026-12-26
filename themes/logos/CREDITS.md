@@ -16,6 +16,7 @@ only; check the Wallhaven page for credit before redistributing.
 | Monochrome | `monochrome.png` | Bleach — Ulquiorra | https://safebooru.org/index.php?page=post&s=view&id=4435598 |
 | Gruvbox | `gruvbox.png` | More Than a Married Couple, But Not Lovers — Akari Watanabe (cropped from a 16:9 still) | https://wallhaven.cc/w/wegg8r |
 | Nord | `nord.png` | Rascal Does Not Dream of Bunny Girl Senpai — Mai Sakurajima | https://wallhaven.cc/w/m9drv1 |
+| Original | `original.png` | Your own fastfetch image (img4.png), the logo from before the switcher | — |
 | Rosé Pine | `rose-pine.png` | Bleach — Orihime | https://safebooru.org/index.php?page=post&s=view&id=189931 |
 | Tokyo Night | `tokyo-night.png` | Rascal Does Not Dream of Bunny Girl Senpai — Mai Sakurajima | https://wallhaven.cc/w/wyq9eq |
 
