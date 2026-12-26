@@ -60,6 +60,11 @@ class SwitcherBase(unittest.TestCase):
         self.cfg = self.tmp / "cfg"
         for d in ("scripts", "themes", "theme"):
             shutil.copytree(REPO / d, self.rice / d)
+        # copied files are all "just modified": make every logo old, so what is in the repo (a logo
+        # added today by the image browser, say) cannot change the menu order. Tests that want a
+        # new logo touch it themselves.
+        for p in (self.rice / "themes/logos").rglob("*.*"):
+            os.utime(p, (1_600_000_000, 1_600_000_000))
         for d in ("waybar", "swaync", "swaylock", "rofi", "qt6ct", "kitty"):
             (self.cfg / d).mkdir(parents=True)
         (self.cfg / "kitty/current-theme.conf").write_text("## my original theme\n")
@@ -135,7 +140,7 @@ class TestSwitcher(SwitcherBase):
 
     def test_logos_lists_theme_defaults_and_extras(self):
         ids = [l.split("\t")[0] for l in self.run_sw("--logos").stdout.splitlines()]
-        extras = sorted((REPO / "themes/logos/more").glob("*.png"))
+        extras = sorted([*(REPO / "themes/logos/more").glob("*.png"), *(REPO / "themes/logos/more").glob("*.jpg")])
         self.assertGreaterEqual(len(extras), 10)
         self.assertEqual(sorted(i for i in ids if i.startswith("more/")),
                          sorted(f"more/{p.stem}" for p in extras))
