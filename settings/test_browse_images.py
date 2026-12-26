@@ -29,8 +29,10 @@ def _make_png() -> bytes:
 PNG = _make_png()
 
 
-def load(rice: Path):
+def load(rice: Path, repo: Path | None = None):
     os.environ["RICE_DIR"] = str(rice)
+    # never let a test write into the real checkout: no repo copy unless a test asks for one
+    os.environ["RICE_REPO"] = str(repo) if repo else ""
     os.environ["RICE_BROWSE_TRASH"] = "move"  # never touch the real desktop Trash in tests
     spec = importlib.util.spec_from_file_location("browse_images", REPO / "scripts/browse-images.py")
     m = importlib.util.module_from_spec(spec)
@@ -45,7 +47,8 @@ class Base(unittest.TestCase):
         self.rice = self.tmp / "rice"
         (self.rice / "wallpapers").mkdir(parents=True)
         (self.rice / "themes/logos/more").mkdir(parents=True)
-        self.m = load(self.rice)
+        self.repo = self.tmp / "repo"
+        self.m = load(self.rice, self.repo if getattr(self, "WITH_REPO", False) else None)
         self.srv = self.m.make_server(0)
         self.port = self.srv.server_address[1]
         t = threading.Thread(target=self.srv.serve_forever, daemon=True)
@@ -351,6 +354,61 @@ class TestSearchQuality(Base):
         self.m.http_get = fake
         got = [r["id"] for r in self.m.wallhaven_search("nord forest", "wall", 1)]
         self.assertEqual(got, ["a1", "a2", "b1", "b2"])   # phrase match first, then each word, no duplicates
+
+
+class TestRepoCopy(Base):
+    """Clicks save to the live folder AND the repo checkout; Remove takes both away."""
+    WITH_REPO = True
+
+    def fake_net(self, ext=".png"):
+        self.m.resolve_full_url = lambda s, i: f"https://wallhaven.cc/full/{i}{ext}"
+        self.m.http_get = lambda url, limit=0: PNG
+
+    def test_wallpaper_lands_in_both_folders_and_the_reply_says_where(self):
+        self.fake_net()
+        s, b = self.req("POST", "/api/add", {"kind": "wall", "source": "wallhaven", "id": "abc123"})
+        self.assertEqual(s, 200, b)
+        live = self.rice / "wallpapers/wallhaven-abc123.png"
+        twin = self.repo / "wallpapers/wallhaven-abc123.png"
+        self.assertEqual(live.read_bytes(), PNG)
+        self.assertEqual(twin.read_bytes(), PNG)
+        self.assertEqual(json.loads(b)["saved"], [str(live), str(twin)])
+
+    @unittest.skipUnless(shutil.which("magick") or shutil.which("convert"), "ImageMagick needed")
+    def test_logo_lands_in_the_logo_menu_folder_and_the_repo_copy(self):
+        self.fake_net()
+        s, b = self.req("POST", "/api/add", {"kind": "logo", "source": "safebooru", "id": "42", "label": "Aizen"})
+        self.assertEqual(s, 200, b)
+        self.assertTrue((self.rice / "themes/logos/more/aizen-42.jpg").is_file())
+        self.assertTrue((self.repo / "themes/logos/more/aizen-42.jpg").is_file())
+
+    def test_an_unwritable_repo_does_not_fail_the_add(self):
+        self.fake_net()
+        (self.tmp / "repo").write_text("a file where the repo folder should be")
+        s, b = self.req("POST", "/api/add", {"kind": "wall", "source": "wallhaven", "id": "abc123"})
+        self.assertEqual(s, 200, b)
+        self.assertEqual(len(json.loads(b)["saved"]), 1)
+        self.assertTrue((self.rice / "wallpapers/wallhaven-abc123.png").is_file())
+
+    def test_remove_takes_the_repo_copy_too(self):
+        self.fake_net()
+        self.req("POST", "/api/add", {"kind": "wall", "source": "wallhaven", "id": "abc123"})
+        s, b = self.req("POST", "/api/remove", {"kind": "wall", "name": "wallhaven-abc123.png"})
+        self.assertEqual(s, 200, b)
+        self.assertFalse((self.rice / "wallpapers/wallhaven-abc123.png").exists())
+        self.assertFalse((self.repo / "wallpapers/wallhaven-abc123.png").exists())
+
+    def test_remove_leaves_your_tracked_repo_wallpapers_alone(self):
+        (self.repo / "wallpapers").mkdir(parents=True)
+        (self.repo / "wallpapers/night.png").write_bytes(PNG)
+        (self.rice / "wallpapers/other.png").write_bytes(PNG)
+        self.req("POST", "/api/remove", {"kind": "wall", "name": "other.png"})
+        self.assertTrue((self.repo / "wallpapers/night.png").exists())
+
+    def test_default_without_a_repo_is_live_folder_only(self):
+        m = load(self.rice)          # RICE_REPO="" : tests must never reach the real checkout
+        self.assertIsNone(m.REPO)
+        load(self.rice, self.repo)
 
 
 if __name__ == "__main__":

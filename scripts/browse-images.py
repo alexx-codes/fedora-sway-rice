@@ -26,7 +26,12 @@ Host header is checked, and the server only ever downloads from ALLOWED_HOSTS
 up itself, never a URL sent by the page.
 Safebooru results are filtered against a list of suggestive/gory tags (SAFEBOORU_EXCLUDE).
 
-Env overrides (tests): RICE_DIR, RICE_BROWSE_TRASH=move to move instead of gio trash.
+Where clicks land: the live rice folder (so Settings and the logo menu see it at once) AND a
+copy in your repo checkout, ~/sway_rice/fedora-sway-rice/wallpapers/ for wallpapers and
+.../themes/logos/more/ for logos. Remove takes both copies away (to the Trash).
+
+Env overrides: RICE_DIR (live folder), RICE_REPO (repo checkout; empty = no repo copy),
+RICE_BROWSE_TRASH=move to move instead of gio trash (tests).
 """
 import http.server
 import json
@@ -48,6 +53,21 @@ from pathlib import Path
 RICE = Path(os.environ.get("RICE_DIR", Path.home() / ".config/rice"))
 WALL_DIR = RICE / "wallpapers"
 LOGO_DIR = RICE / "themes/logos/more"
+
+
+def _find_repo():
+    """The repo checkout to keep a copy in. $RICE_REPO if set (empty = no repo copy), else
+    ~/sway_rice/fedora-sway-rice when it is there."""
+    env = os.environ.get("RICE_REPO")
+    if env is not None:
+        return Path(env) if env else None
+    cand = Path.home() / "sway_rice/fedora-sway-rice"
+    return cand if (cand / "install.sh").is_file() else None
+
+
+REPO = _find_repo()
+REPO_WALL = REPO / "wallpapers" if REPO else None
+REPO_LOGO = REPO / "themes/logos/more" if REPO else None
 IMG_EXT = {".jpg", ".jpeg", ".png", ".webp"}
 UA = "rice-image-browser/1.0"
 IDLE_SECONDS = 30 * 60
@@ -261,6 +281,43 @@ def safe_name(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")[:24] or "image"
 
 
+def mirror(src: Path, dest_dir) -> "str | None":
+    """Best-effort copy into the repo checkout; never makes the add fail."""
+    if dest_dir is None:
+        return None
+    try:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / src.name
+        if not dest.exists():
+            tmp = dest.with_name(f".{dest.name}.part")
+            shutil.copy2(src, tmp)
+            os.replace(tmp, dest)
+        return str(dest)
+    except OSError:
+        return None
+
+
+def _trash(p: Path) -> str:
+    if os.environ.get("RICE_BROWSE_TRASH") != "move" and shutil.which("gio"):
+        r = subprocess.run(["gio", "trash", str(p)], capture_output=True, text=True)
+        if r.returncode == 0:
+            return "moved to Trash"
+    trash = RICE / ".removed"
+    trash.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(p), trash / f"{int(time.time())}-{p.name}")
+    return f"moved to {trash}"
+
+
+def _saved(dest: Path, repo_dir, note: str = "") -> dict:
+    out = {"ok": True, "file": dest.name, "saved": [str(dest)]}
+    m = mirror(dest, repo_dir)
+    if m:
+        out["saved"].append(m)
+    if note:
+        out["note"] = note
+    return out
+
+
 def add_image(source: str, pid: str, kind: str, label: str) -> dict:
     url = resolve_full_url(source, pid)
     data = http_get(url)
@@ -271,11 +328,11 @@ def add_image(source: str, pid: str, kind: str, label: str) -> dict:
         WALL_DIR.mkdir(parents=True, exist_ok=True)
         dest = WALL_DIR / f"{source}-{pid.removeprefix('reddit-')}{ext}"
         if dest.exists():
-            return {"ok": True, "file": dest.name, "note": "already added"}
+            return _saved(dest, REPO_WALL, "already added")
         tmp = dest.with_name(f".{dest.name}.part")
         tmp.write_bytes(data)
         os.replace(tmp, dest)
-        return {"ok": True, "file": dest.name}
+        return _saved(dest, REPO_WALL)
     if kind == "logo" and source == "unixporn":
         raise ValueError("r/unixporn posts are whole-desktop screenshots; use them as wallpapers only")
     if kind == "logo":
@@ -285,7 +342,7 @@ def add_image(source: str, pid: str, kind: str, label: str) -> dict:
         LOGO_DIR.mkdir(parents=True, exist_ok=True)
         dest = LOGO_DIR / f"{safe_name(label)}-{pid}.jpg"
         if dest.exists():
-            return {"ok": True, "file": dest.name, "note": "already added"}
+            return _saved(dest, REPO_LOGO, "already added")
         src = LOGO_DIR / f".{pid}.src{ext}"
         tmp = LOGO_DIR / f".{dest.name}.part.jpg"
         try:
@@ -299,7 +356,7 @@ def add_image(source: str, pid: str, kind: str, label: str) -> dict:
         finally:
             src.unlink(missing_ok=True)
             tmp.unlink(missing_ok=True)
-        return {"ok": True, "file": dest.name}
+        return _saved(dest, REPO_LOGO)
     raise ValueError("unknown kind")
 
 
@@ -324,14 +381,14 @@ def remove_image(kind: str, name: str) -> dict:
     for link in (cur, WALL_DIR / "current-lock"):
         if link.is_symlink() and os.path.realpath(link) == str(p.resolve()):
             raise ValueError("that is the wallpaper in use right now; pick another one first")
-    if os.environ.get("RICE_BROWSE_TRASH") != "move" and shutil.which("gio"):
-        r = subprocess.run(["gio", "trash", str(p)], capture_output=True, text=True)
-        if r.returncode == 0:
-            return {"ok": True, "note": "moved to Trash"}
-    trash = RICE / ".removed"
-    trash.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(p), trash / f"{int(time.time())}-{name}")
-    return {"ok": True, "note": f"moved to {trash}"}
+    note = _trash(p)
+    twin = REPO_WALL if kind == "wall" else REPO_LOGO
+    if twin is not None and (twin / name).is_file() and not (twin / name).is_symlink():
+        try:
+            _trash(twin / name)   # otherwise the repo copy would sit there as if still wanted
+        except OSError:
+            pass
+    return {"ok": True, "note": note}
 
 
 # --------------------------------------------------------------- server
@@ -382,7 +439,7 @@ function card(it){const d=document.createElement('div');d.className='card';
  d.innerHTML=`<a class=pg href="${esc(it.page)}" target=_blank rel="noopener noreferrer">↗</a><img loading=lazy referrerpolicy=no-referrer src="${esc(it.thumb)}"><div class=m>${esc(it.res)}${it.source==='unixporn'?'':' · '+esc(it.source)}</div>${it.title?`<div class=t>${esc(it.title)}</div>`:''}`;
  d.querySelector('.pg').onclick=e=>e.stopPropagation();
  d.onclick=async()=>{if(d.classList.contains('done')||d.classList.contains('busy'))return;d.classList.add('busy');msg('adding…');
-  try{const j=await api('/api/add',{kind:tab,source:it.source,id:it.id,label:$('#q').value});d.classList.remove('busy','err');d.classList.add('done');msg('saved '+j.file)}
+  try{const j=await api('/api/add',{kind:tab,source:it.source,id:it.id,label:$('#q').value});d.classList.remove('busy','err');d.classList.add('done');msg((j.note==='already added'?'already had ':'saved ')+j.saved.join('  +  '))}
   catch(e){d.classList.remove('busy');d.classList.add('err');msg('error: '+e.message)}};$('#grid').appendChild(d)}
 async function loadMine(){$('#grid').innerHTML='';$('#more').style.display='none';const j=await api('/api/mine');
  for(const k of ['wall','logo'])for(const n of j[k]){const d=document.createElement('div');d.className='card';d.style.cursor='default';

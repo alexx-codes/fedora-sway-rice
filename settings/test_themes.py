@@ -193,6 +193,13 @@ class TestSwitcher(SwitcherBase):
         self.run_sw("--no-reload", "nord")
         self.assertIn("GENERATED", mine.read_text())
 
+    def test_logo_menu_label_uses_the_full_name_you_searched(self):
+        more = self.rice / "themes/logos/more"
+        shutil.copy(next(more.glob("*.png")), more / "zero-two-123.png")
+        label = dict(l.split("\t") for l in self.run_sw("--logos").stdout.splitlines())
+        self.assertEqual(label["more/zero-two-123"], "zero two · 123")
+        self.assertEqual(label["more/aizen-4713931"], "Bleach · Aizen · 4713931")
+
     def test_original_theme_restores_your_kitty_file_and_logo_exactly(self):
         original = (REPO / "themes/kitty/original.conf").read_text()
         kitty = self.cfg / "kitty/current-theme.conf"

@@ -107,7 +107,7 @@ logo_file() {
 }
 
 list_logos() {
-    local f s n name series
+    local f s n name series base
     for s in $(slugs); do
         logo_file "$s" >/dev/null || continue
         name=$(env_get "$THEMES/$s.env" NAME)
@@ -115,8 +115,11 @@ list_logos() {
     done
     for f in "$RICE"/themes/logos/more/*.png "$RICE"/themes/logos/more/*.jpg; do
         [ -f "$f" ] || continue
-        n=$(basename "$f"); n="${n%.*}"; series=$(logo_series "${n%%-*}")
-        printf 'more/%s\t%s · %s\n' "$n" "$series" "${n#*-}"
+        n=$(basename "$f"); n="${n%.*}"
+        # names are <what you searched>-<id>: "zero-two-123" -> "zero two · 123"
+        base="${n%-*}"; [ "$base" = "$n" ] && base="$n"
+        series=$(logo_series "$base"); [ "$series" = "$base" ] && series="${base//-/ }"
+        printf 'more/%s\t%s · %s\n' "$n" "$series" "${n##*-}"
     done
 }
 

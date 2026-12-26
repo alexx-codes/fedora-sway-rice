@@ -100,7 +100,7 @@ click one and it is saved straight into the right folder.
 It runs only while you have it open — Quit, Ctrl+C or 30 minutes idle stops it — and listens on
 127.0.0.1 behind a random token; it only ever downloads from wallhaven.cc, safebooru.org, dotfiles.lol,
 i.redd.it and preview.redd.it, using IDs it looks up itself. Suggestive and gory tags are filtered out. Folders:
-`~/.config/rice/wallpapers/` (wallpapers) and `~/.config/rice/themes/logos/more/` (logos).
+`~/.config/rice/wallpapers/` and `~/.config/rice/themes/logos/more/` are what Settings and the Super+Ctrl+T menu read, so a click shows up at once. Every click is also copied into this checkout — `wallpapers/` and `themes/logos/more/` (wallpapers are git-ignored: other artists' work, can be large). Remove deletes both copies.
 
 **matugen is back, for surfaces only.** `scripts/theme-from-wallpaper.sh` derives
 the surface, text and accent roles from the current wallpaper and merges them onto

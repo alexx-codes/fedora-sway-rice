@@ -1,2 +1,6 @@
 __pycache__/
 *.pyc
+
+# pictures added with scripts/browse-images.py (other artists' work, can be large)
+/wallpapers/wallhaven-*
+/wallpapers/unixporn-*
