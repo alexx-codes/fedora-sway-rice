@@ -67,6 +67,15 @@ To change a color: edit `theme/colors.env`, run `./scripts/theme-gen.py`, then
 `./install.sh --configs-only`. There is no dark/light toggle and no active-theme
 symlink — both removed as complexity that earned nothing.
 
+**Switching themes (manual only).** `themes/` holds selectable palettes —
+Ashfall (default), Monochrome (black and white), Gruvbox Dark, Nord. Press
+`$mod+Shift+t` for a rofi menu; the colors change when you pick one and never
+otherwise. No daemon, timer or autostart. A palette that fails the contrast gate
+is rejected before anything changes, and `install.sh` keeps your pick across
+redeploys. From a terminal: `theme-switch.sh --list`, `theme-switch.sh nord`.
+To add one, copy `themes/ashfall.env` to `themes/<name>.env` and edit the colors.
+The switcher changes colors only — wallpaper is untouched.
+
 **matugen is back, for surfaces only.** `scripts/theme-from-wallpaper.sh` derives
 the surface, text and accent roles from the current wallpaper and merges them onto
 `colors.env`:

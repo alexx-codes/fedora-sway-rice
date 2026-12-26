@@ -351,11 +351,21 @@ def gen_qt6ct(t):
 
 
 def main():
-    if not SRC.is_file():
-        sys.exit(f"missing {SRC.relative_to(REPO)}")
-    t = parse_env(SRC)
-
     args = sys.argv[1:]
+    src = SRC
+    # --palette <file> generates from another palette instead of
+    # theme/colors.env. scripts/theme-switch.sh uses it to dry-run a candidate
+    # into a scratch dir (through the same contrast gate) before committing.
+    if "--palette" in args:
+        i = args.index("--palette")
+        if i + 1 >= len(args):
+            sys.exit("--palette needs a file")
+        src = Path(args[i + 1])
+        del args[i:i + 2]
+    if not src.is_file():
+        sys.exit(f"missing palette: {src}")
+    t = parse_env(src)
+
     wallpaper_src = None
     out_dir = THEME
     if "--out" in args:

@@ -330,12 +330,30 @@ deploy_configs() {
     fi
 
     deploy_tree "$repo/theme" "$cfg/rice/theme"
+    deploy_tree "$repo/themes" "$cfg/rice/themes"
     deploy_tree "$repo/scripts" "$cfg/rice/scripts"
+
     # matugen templates for the wallpaper-derived palette. config.toml points
     # at ~/.config/rice/matugen/templates, so it must land here, not in
     # ~/.config/matugen — the rice does not take over a shared matugen setup.
     deploy_tree "$repo/matugen" "$cfg/rice/matugen"
     chmod +x "$cfg/rice/scripts/"*.sh "$cfg/rice/scripts/"*.py
+    # theme-switch.sh records the picked theme in rice/active-theme (outside
+    # theme/, so the deploy_tree above cannot clobber the record). Put that
+    # choice back: re-apply it files-only, no app reloads — configs are
+    # redeployed and sway/waybar are reloaded at the end of this run anyway.
+    # A missing/stale record just leaves the shipped Ashfall in place.
+    if [ -f "$cfg/rice/active-theme" ]; then
+        local picked
+        picked=$(tr -d '[:space:]' < "$cfg/rice/active-theme")
+        if [ -n "$picked" ] && [ "$picked" != ashfall ] && [ -f "$cfg/rice/themes/$picked.env" ]; then
+            if RICE_DIR="$cfg/rice" "$cfg/rice/scripts/theme-switch.sh" --no-reload "$picked" >/dev/null 2>&1; then
+                ok "kept your chosen theme: $picked"
+            else
+                warn "could not re-apply theme '$picked' — left on Ashfall (run theme-switch.sh)"
+            fi
+        fi
+    fi
     cp "$repo/keybinds.tsv" "$cfg/rice/keybinds.tsv"
     # verify.sh --fix runs from the deployed copy too, so it needs the manifest
     cp "$repo/packages.tsv" "$cfg/rice/packages.tsv"

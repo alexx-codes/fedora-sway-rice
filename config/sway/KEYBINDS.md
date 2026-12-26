@@ -85,6 +85,12 @@
 | `$mod+Print` | Full screen screenshot: copy and save |
 | `$mod+Shift+Print` | Screenshot the focused window: copy and save |
 
+## Theme
+
+| Keys | Action |
+|------|--------|
+| `$mod+Shift+t` | Pick a theme from a menu (manual only, nothing switches on its own) |
+
 ## Session & power
 
 | Keys | Action |

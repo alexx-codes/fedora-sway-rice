@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""Tests for the manual theme switcher: themes/*.env and scripts/theme-switch.sh.
+
+Everything runs in a throwaway RICE_DIR / XDG_CONFIG_HOME with --no-reload, so
+no running app, gsettings value or real ~/.config file is ever touched.
+Run: python3 -I settings/test_themes.py
+"""
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+THEMES = sorted((REPO / "themes").glob("*.env"))
+KEY = re.compile(r"^([A-Z][A-Z0-9_]*)=", re.M)
+
+
+def keys(path: Path) -> set:
+    return set(KEY.findall(path.read_text()))
+
+
+class TestPalettes(unittest.TestCase):
+    def test_there_are_themes_and_ashfall_ships(self):
+        self.assertTrue(THEMES)
+        self.assertIn("ashfall", [p.stem for p in THEMES])
+
+    def test_ashfall_matches_the_live_palette(self):
+        # themes/ashfall.env is the shipped default; theme/colors.env must not
+        # drift from it or "switch back to Ashfall" would change colors.
+        self.assertEqual((REPO / "themes/ashfall.env").read_text(),
+                         (REPO / "theme/colors.env").read_text())
+
+    def test_every_palette_has_the_full_key_set(self):
+        want = keys(REPO / "themes/ashfall.env")
+        for p in THEMES:
+            with self.subTest(theme=p.stem):
+                self.assertEqual(want - keys(p), set(), "missing keys")
+                self.assertEqual(keys(p) - want, set(), "unknown keys")
+
+    def test_every_palette_clears_the_contrast_gate(self):
+        for p in THEMES:
+            with self.subTest(theme=p.stem), tempfile.TemporaryDirectory() as d:
+                r = subprocess.run(
+                    ["python3", "-I", str(REPO / "scripts/theme-gen.py"),
+                     "--palette", str(p), "--out", d],
+                    capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
+class TestSwitcher(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.rice = self.tmp / "rice"
+        self.cfg = self.tmp / "cfg"
+        for d in ("scripts", "themes", "theme"):
+            shutil.copytree(REPO / d, self.rice / d)
+        for d in ("waybar", "swaync", "swaylock", "rofi", "qt6ct"):
+            (self.cfg / d).mkdir(parents=True)
+        self.env = dict(os.environ, RICE_DIR=str(self.rice),
+                        XDG_CONFIG_HOME=str(self.cfg), PATH=os.environ["PATH"])
+
+    def run_sw(self, *args):
+        return subprocess.run([str(self.rice / "scripts/theme-switch.sh"), *args],
+                              env=self.env, capture_output=True, text=True)
+
+    def colors(self) -> str:
+        return (self.rice / "theme/colors.env").read_text()
+
+    def test_fresh_default_is_ashfall(self):
+        self.assertEqual(self.run_sw("--current").stdout.strip(), "ashfall")
+
+    def test_list_marks_the_current_theme(self):
+        rows = [l.split("\t") for l in self.run_sw("--list").stdout.splitlines()]
+        self.assertEqual([r[0] for r in rows], [p.stem for p in THEMES])
+        self.assertEqual([r[0] for r in rows if r[2] == "*"], ["ashfall"])
+
+    def test_apply_changes_palette_remembers_and_distributes(self):
+        r = self.run_sw("--no-reload", "monochrome")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('NAME="Monochrome"', self.colors())
+        self.assertEqual(self.run_sw("--current").stdout.strip(), "monochrome")
+        self.assertEqual((self.rice / "active-theme").read_text().strip(), "monochrome")
+        self.assertIn("#0a0a0a", (self.rice / "theme/colors.css").read_text())
+        self.assertEqual((self.cfg / "waybar/theme.css").read_text(),
+                         (self.rice / "theme/colors.css").read_text())
+
+    def test_switch_and_back_restores_ashfall_exactly(self):
+        before = self.colors()
+        self.run_sw("--no-reload", "nord")
+        self.run_sw("--no-reload", "ashfall")
+        self.assertEqual(self.colors(), before)
+
+    def test_low_contrast_palette_is_rejected_and_nothing_changes(self):
+        bad = (REPO / "themes/ashfall.env").read_text()
+        bad = re.sub(r"^FG=.*$", "FG=1a1a1a", bad, flags=re.M)
+        (self.rice / "themes/lowcontrast.env").write_text(bad)
+        before = self.colors()
+        r = self.run_sw("--no-reload", "lowcontrast")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self.colors(), before)
+        self.assertEqual(self.run_sw("--current").stdout.strip(), "ashfall")
+
+    def test_incomplete_palette_is_rejected_and_nothing_changes(self):
+        (self.rice / "themes/partial.env").write_text('NAME="Partial"\n')
+        before = self.colors()
+        self.assertNotEqual(self.run_sw("--no-reload", "partial").returncode, 0)
+        self.assertEqual(self.colors(), before)
+
+    def test_unknown_and_path_like_names_are_refused(self):
+        before = self.colors()
+        for name in ("nope", "../scripts/theme-gen", "a/b", ".."):
+            with self.subTest(name=name):
+                self.assertNotEqual(self.run_sw("--no-reload", name).returncode, 0)
+        self.assertEqual(self.colors(), before)
+
+
+if __name__ == "__main__":
+    unittest.main()
