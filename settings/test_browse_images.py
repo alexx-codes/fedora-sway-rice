@@ -441,5 +441,146 @@ class TestWhereClicksLand(Base):
         self.assertNotEqual(self.m.WALL_DIR, Path.home() / "sway_rice/wallpapers")
 
 
+def alpha_png(path: Path):
+    """A small PNG with a transparent border, made by ImageMagick."""
+    im = shutil.which("magick") or shutil.which("convert")
+    subprocess.run([im, "-size", "40x80", "xc:none", "-fill", "red", "-draw", "rectangle 10,10 29,69", f"PNG32:{path}"], check=True)
+    return path
+
+
+class TestMoreSources(Base):
+    """yande.re / Konachan search, Safebooru cut-outs, and the optional background remover."""
+
+    def post(self, rid, w, h, rating="s", tags="bleach rukia"):
+        return {"id": rid, "width": w, "height": h, "rating": rating, "tags": tags,
+                "preview_url": f"https://yande.re/data/preview/{rid}.jpg", "file_url": f"https://files.yande.re/image/{rid}.png"}
+
+    def fake_booru(self, rows):
+        calls = []
+
+        def get(url, limit=0):
+            calls.append(url)
+            if "/tag.json" in url:
+                return json.dumps([{"type": 4, "count": 44, "name": "kuchiki_rukia"},
+                                   {"type": 0, "count": 900, "name": "rukia_moon"}]).encode()
+            return json.dumps(rows).encode()
+        self.m.http_get = get
+        return calls
+
+    def test_yandere_logo_search_keeps_portrait_safe_clean_posts(self):
+        calls = self.fake_booru([self.post(1, 800, 1200), self.post(2, 1600, 900),            # landscape: dropped
+                                 self.post(3, 800, 1200, rating="q"),                          # not safe: dropped
+                                 self.post(4, 800, 1200, tags="bleach rukia cleavage"),        # excluded tag
+                                 self.post(5, 300, 600)])                                      # too small
+        s, b = self.req("POST", "/api/search", {"kind": "logo", "q": "rukia", "source": "yandere", "page": 1})
+        j = json.loads(b)
+        self.assertEqual([i["id"] for i in j["items"]], ["1"])
+        self.assertEqual(j["tag"], "kuchiki_rukia")
+        self.assertTrue(any("tags=kuchiki_rukia+rating%3Asafe+order%3Ascore" in c for c in calls))
+        self.assertTrue(all(c.startswith("https://yande.re/") for c in calls))
+
+    def test_konachan_wallpaper_search_wants_wide_big_images(self):
+        self.fake_booru([self.post(1, 800, 1200), self.post(2, 1920, 1080), self.post(3, 1200, 700)])
+        j = json.loads(self.req("POST", "/api/search", {"kind": "wall", "q": "landscape", "source": "konachan", "page": 1})[1])
+        self.assertEqual([i["id"] for i in j["items"]], ["2"])
+
+    def test_safebooru_cutout_filter_adds_the_transparent_tag(self):
+        seen = []
+        self.m.http_get = lambda url, limit=0: (seen.append(url) or b"[]")
+        self.m.safebooru_candidates = lambda words: []
+        self.req("POST", "/api/search", {"kind": "logo", "q": "rukia", "source": "safebooru", "page": 1, "cutout": True})
+        self.req("POST", "/api/search", {"kind": "logo", "q": "rukia", "source": "safebooru", "page": 1})
+        self.assertIn("transparent_background", seen[0])
+        self.assertNotIn("transparent_background", seen[1])
+
+    def test_resolve_refuses_unsafe_and_bad_booru_posts(self):
+        self.m.http_get = lambda url, limit=0: json.dumps([self.post(9, 800, 1200, rating="e")]).encode()
+        for pid in ("../x", "1 2"):
+            self.assertEqual(self.req("POST", "/api/add", {"kind": "logo", "source": "yandere", "id": pid, "label": "x"})[0], 400)
+        s, b = self.req("POST", "/api/add", {"kind": "logo", "source": "yandere", "id": "9", "label": "x"})
+        self.assertEqual(s, 400)
+        self.assertIn("safe", json.loads(b)["error"])
+
+    def test_the_new_hosts_are_allowlisted_exactly(self):
+        m = load(self.rice)
+        for url in ("https://konachan.net/x", "https://yande.re/x", "https://files.yande.re/x", "https://assets.yande.re/x"):
+            host = m.urllib.parse.urlparse(url).hostname
+            self.assertTrue(any(host == d or host.endswith("." + d) for d in m.ALLOWED_HOSTS), url)
+        for url in ("https://evilyande.re/x", "https://yande.re.evil.com/x", "https://notkonachan.net/x"):
+            with self.assertRaises(ValueError):
+                m.http_get(url)
+
+    @unittest.skipUnless(shutil.which("magick") or shutil.which("convert"), "ImageMagick needed")
+    def test_a_transparent_png_stays_a_png_and_an_opaque_one_becomes_a_jpg(self):
+        a = alpha_png(self.tmp / "a.png")
+        self.m.resolve_full_url = lambda s, i: f"https://safebooru.org/images/1/{i}.png"
+        self.m.http_get = lambda url, limit=0: a.read_bytes()
+        j = json.loads(self.req("POST", "/api/add", {"kind": "logo", "source": "safebooru", "id": "7", "label": "Miku"})[1])
+        self.assertEqual(j["file"], "miku-7.png")
+        out = self.rice / "themes/logos/more/miku-7.png"
+        # saved as PNG32: the alpha channel is kept (the figure itself may be fully opaque after the trim)
+        self.assertTrue(subprocess.run([self.m.have_magick(), str(out), "-format", "%[channels]", "info:"],
+                                       capture_output=True, text=True).stdout.startswith("srgba"))
+        self.m.http_get = lambda url, limit=0: PNG
+        j = json.loads(self.req("POST", "/api/add", {"kind": "logo", "source": "safebooru", "id": "8", "label": "Miku"})[1])
+        self.assertEqual(j["file"], "miku-8.jpg")
+
+    @unittest.skipUnless(shutil.which("magick") or shutil.which("convert"), "ImageMagick needed")
+    def test_other_sites_get_a_site_prefix_so_ids_cannot_collide(self):
+        self.m.resolve_full_url = lambda s, i: f"https://files.yande.re/image/{i}.png"
+        self.m.http_get = lambda url, limit=0: PNG
+        j1 = json.loads(self.req("POST", "/api/add", {"kind": "logo", "source": "yandere", "id": "5", "label": "Rukia"})[1])
+        j2 = json.loads(self.req("POST", "/api/add", {"kind": "logo", "source": "safebooru", "id": "5", "label": "Rukia"})[1])
+        self.assertEqual((j1["file"], j2["file"]), ("rukia-y5.jpg", "rukia-5.jpg"))
+
+    def fake_rembg(self):
+        d = self.tmp / "bin"; d.mkdir()
+        # stand-in for `rembg i -m isnet-anime in out`: ignores the input, writes a cut-out
+        cutout = alpha_png(self.tmp / "cutout.png")
+        (d / "rembg").write_text(f'#!/bin/sh\n[ "$1" = i ] && [ "$2" = -m ] && [ "$3" = isnet-anime ] || exit 2\ncp "{cutout}" "$5"\n')
+        (d / "rembg").chmod(0o755)
+        old = os.environ.get("PATH", "")
+        os.environ["PATH"] = f"{d}:{old}"
+        self.addCleanup(os.environ.__setitem__, "PATH", old)
+
+    @unittest.skipUnless(shutil.which("magick") or shutil.which("convert"), "ImageMagick needed")
+    def test_cut_out_background_makes_a_trimmed_png(self):
+        os.environ["RICE_REMBG_VENV"] = str(self.tmp / "none")
+        self.fake_rembg()
+        self.m.resolve_full_url = lambda s, i: f"https://files.yande.re/image/{i}.png"
+        self.m.http_get = lambda url, limit=0: PNG        # opaque original
+        self.assertTrue(json.loads(self.req("POST", "/api/info", {})[1])["cutout"])
+        s, b = self.req("POST", "/api/add", {"kind": "logo", "source": "yandere", "id": "5", "label": "Rukia", "cutout": True})
+        self.assertEqual(s, 200, b)
+        j = json.loads(b)
+        self.assertEqual((j["file"], j["note"]), ("rukia-y5.png", "cut out"))
+        out = self.rice / "themes/logos/more/rukia-y5.png"
+        dims = subprocess.run([self.m.have_magick(), str(out), "-format", "%w %h", "info:"], capture_output=True, text=True).stdout
+        self.assertEqual(dims, "283 849")                     # 20x60 figure, trimmed, scaled to 849 tall
+        self.assertEqual([p.name for p in out.parent.iterdir()], ["rukia-y5.png"])   # no temp leftovers
+
+    def test_cut_out_without_the_remover_says_how_to_set_it_up(self):
+        os.environ["RICE_REMBG_VENV"] = str(self.tmp / "none")
+        old = os.environ["PATH"]; os.environ["PATH"] = "/usr/bin:/bin"
+        self.addCleanup(os.environ.__setitem__, "PATH", old)
+        if shutil.which("rembg"):
+            self.skipTest("a real rembg is installed")
+        self.m.resolve_full_url = lambda s, i: f"https://files.yande.re/image/{i}.png"
+        self.m.http_get = lambda url, limit=0: PNG
+        self.assertFalse(json.loads(self.req("POST", "/api/info", {})[1])["cutout"])
+        s, b = self.req("POST", "/api/add", {"kind": "logo", "source": "yandere", "id": "5", "label": "x", "cutout": True})
+        self.assertEqual(s, 400)
+        self.assertIn("setup-cutout.sh", json.loads(b)["error"])
+        self.assertEqual(list((self.rice / "themes/logos/more").iterdir()), [])
+
+    def test_page_csp_allows_the_new_thumbnail_hosts_only(self):
+        import urllib.request
+        r = urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{self.port}/?t={self.tok}"))
+        csp = r.headers["Content-Security-Policy"]
+        self.assertIn("https://konachan.net", csp)
+        self.assertIn("https://*.yande.re", csp)
+        self.assertNotIn("*;", csp.replace("*.", ""))
+
+
 if __name__ == "__main__":
     unittest.main()

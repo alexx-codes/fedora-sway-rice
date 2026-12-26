@@ -86,20 +86,28 @@ folder Settings → Wallpaper lists, never applied automatically.
 `$mod+Ctrl+b` runs `scripts/browse-images.py`: a page in your browser where you search for pictures,
 click one and it is saved straight into the right folder.
 
-- **Wallpapers tab:** Wallhaven (SFW only; "nord forest" falls back to each word when the phrase finds
-  little) or **r/unixporn through dotfiles.lol** — about 4,100 rices searchable by title, window manager,
-  colorscheme and tools, best-scored first. Those are whole-desktop screenshots; the ↗ link opens the
-  dotfiles.lol page, which links the wallpaper and dotfiles repo. Reddit itself refuses scripts (403), so
-  it is never queried directly. One-click chips search each theme (Nord, Gruvbox, Rosé Pine, Tokyo Night…).
-- **Logos tab:** Safebooru (characters) or Wallhaven. Short names are resolved to Safebooru's tags
+- **Wallpapers tab:** pick a source with the pills — **Wallhaven** (SFW only; "nord forest" falls back to
+  each word when the phrase finds little), **r/unixporn through dotfiles.lol** (about 4,100 rices
+  searchable by title, window manager, colorscheme and tools, best-scored first; whole-desktop screenshots,
+  and the ↗ link opens the dotfiles.lol page with the dotfiles repo — Reddit itself refuses scripts, so it
+  is never queried directly), **Konachan** or **yande.re** (safe rating only, wallpaper-grade art). Chips
+  search each theme (Nord, Gruvbox, Rosé Pine, Tokyo Night…).
+- **Logos tab — where people get terminal logos:** **Safebooru** (the biggest catalogue), **yande.re**
+  (clean high-quality scans, strong for Bleach) or **Wallhaven**. Danbooru, Gelbooru and anime-pictures are
+  not used: they sit behind a bot wall or need an API key. Short names are resolved to the site's tags
   ("aizen" → `aizen_sousuke`, "zero two" → `zero_two_(darling_in_the_franxx)`, "mai sakurajima" →
-  `sakurajima_mai`) and the other candidate tags show as chips, so a wrong guess is one click to fix.
-  Saved resized to 849 px tall (no cut-out).
+  `sakurajima_mai`) and other candidates show as chips, so a wrong guess is one click to fix. Logos are
+  saved 849 px tall.
+  - **Transparent only** (Safebooru): art that already has a transparent background. Plenty for popular
+    characters (Miku has hundreds), almost none for Bleach. A transparent source is kept as a PNG.
+  - **Cut out background on add:** removes the background with rembg when you click. Needs a one-time
+    `scripts/setup-cutout.sh` (a private venv + the anime model, about 800 MB, in
+    `~/.local/share/rice/rembg`; delete that folder to undo). Until it is set up the pill is greyed out.
 - **My images tab:** everything you added, with a Remove button (it goes to the Trash).
 
 It runs only while you have it open — Quit, Ctrl+C or 30 minutes idle stops it — and listens on
-127.0.0.1 behind a random token; it only ever downloads from wallhaven.cc, safebooru.org, dotfiles.lol,
-i.redd.it and preview.redd.it, using IDs it looks up itself. Suggestive and gory tags are filtered out. Folders:
+127.0.0.1 behind a random token; it only ever downloads from wallhaven.cc, safebooru.org, konachan.net, yande.re,
+dotfiles.lol, i.redd.it and preview.redd.it, using IDs it looks up itself. Suggestive and gory tags are filtered out. Folders:
 Wallpapers go to the folder Settings → Wallpaper lists (`~/sway_rice/wallpapers/` if it exists — the same rule as `rice_settings/backend.py`, or `$RICE_WALLPAPER_DIR`). Logos go to `~/.config/rice/themes/logos/more/` (what the Super+Ctrl+T menu reads) and are copied into this checkout's `themes/logos/more/`. Remove sends files to the Trash and refuses the wallpaper in use.
 
 **matugen is back, for surfaces only.** `scripts/theme-from-wallpaper.sh` derives

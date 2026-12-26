@@ -102,7 +102,9 @@ SAFEBOORU_EXCLUDE = ["breasts", "large_breasts", "huge_breasts", "cleavage", "un
                      "navel", "midriff", "covered_nipples", "cameltoe", "spread_legs", "shirt_lift", "skirt_lift",
                      "wet", "wet_clothes", "crop_top", "no_bra", "topless", "bottomless", "breast_press"]
 
-ALLOWED_HOSTS = ("wallhaven.cc", "safebooru.org", "dotfiles.lol", "i.redd.it", "preview.redd.it")
+ALLOWED_HOSTS = ("wallhaven.cc", "safebooru.org", "dotfiles.lol", "i.redd.it", "preview.redd.it",
+                 "konachan.net", "yande.re")
+BOORU_SITES = {"konachan": "konachan.net", "yandere": "yande.re"}   # Moebooru boorus (safe rating only)
 
 STATE = {"token": "", "last": time.time(), "server": None, "tag": "", "cands": [], "index": None, "index_at": 0.0}
 
@@ -160,7 +162,7 @@ def safebooru_candidates(words) -> list:
     words = [words] if isinstance(words, str) else list(words)
     # one LIKE pattern per word order: %zero%two% finds zero_two_(...), %two%zero% the reverse
     patterns = ["%".join(words)] + (["%".join(reversed(words))] if len(words) > 1 else [])
-    rows, seen = [], set()
+    rows = []
     for pat in patterns:
         try:
             url = "https://safebooru.org/index.php?" + urllib.parse.urlencode(
@@ -168,18 +170,9 @@ def safebooru_candidates(words) -> list:
             xml = http_get(url, 600_000).decode("utf-8", "replace")
         except (ValueError, urllib.error.URLError, OSError):
             continue
-        for m in re.finditer(r'<tag [^>]*?type="(\d+)"[^>]*?count="(\d+)"[^>]*?name="([^"]+)"', xml):
-            ttype, c, name = int(m.group(1)), int(m.group(2)), m.group(3)
-            # all words as whole tokens (kuchiki_rukia, inoue_orihime); no numbered user tags
-            # (rukia0), cosplay variants or empty tags. Tags like zero_two_(darling_in_the_franxx)
-            # stay: that is how Safebooru names characters that share a name.
-            if (name not in seen and all(w in re.split(r"[_()]+", name) for w in words)
-                    and not re.search(r"\d$|_\(cosplay\)$", name) and c > 0):
-                seen.add(name)
-                boost = 5 if name == "_".join(words) else 1  # exact match: a boost, not a win
-                rows.append((ttype in (3, 4), c * boost, c, name))
-    rows.sort(reverse=True)
-    return [(n, c) for _, _, c, n in rows[:10]]
+        rows += [(int(m.group(1)), int(m.group(2)), m.group(3)) for m in re.finditer(
+            r'<tag [^>]*?type="(\d+)"[^>]*?count="(\d+)"[^>]*?name="([^"]+)"', xml)]
+    return rank_tags(rows, words)
 
 
 def best_safebooru_tag(words) -> str:
@@ -188,14 +181,14 @@ def best_safebooru_tag(words) -> str:
     return cands[0][0] if cands else (words if isinstance(words, str) else "_".join(words))
 
 
-def safebooru_search(q: str, page: int) -> list:
+def safebooru_search(q: str, page: int, cutout: bool = False) -> list:
     tags = "_".join(re.sub(r"[^\w\-]", " ", q).lower().split())  # "ulquiorra cifer" -> ulquiorra_cifer
     STATE["cands"] = []
     words = re.sub(r"[^\w\-]", " ", q).lower().split()
     if words and "_" not in q:  # a full tag like aizen_sousuke is used exactly as typed
         tags = best_safebooru_tag(words)
     STATE["tag"] = tags
-    parts = ([tags] if tags else []) + ["highres", "solo", "sort:score:desc"]
+    parts = ([tags] if tags else []) + ["highres", "solo", "sort:score:desc"] + (["transparent_background"] if cutout else [])
     url = "https://safebooru.org/index.php?" + urllib.parse.urlencode(
         {"page": "dapi", "s": "post", "q": "index", "json": "1", "limit": "100", "pid": str(page - 1),
          "tags": " ".join(parts)})
@@ -215,6 +208,61 @@ def safebooru_search(q: str, page: int) -> list:
                     "thumb": f"https://safebooru.org/thumbnails/{r['directory']}/thumbnail_{base}.jpg",
                     "res": f"{r['width']}x{r['height']}",
                     "page": f"https://safebooru.org/index.php?page=post&s=view&id={r['id']}"})
+    return out
+
+
+def rank_tags(rows, words) -> list:
+    """rows: (type, count, name). Keep tags holding every word as a whole token, rank character
+    and series tags first, then by post count (exact match x5). Returns [(name, count)]."""
+    out, seen = [], set()
+    for ttype, c, name in rows:
+        if (name not in seen and all(w in re.split(r"[_()]+", name) for w in words)
+                and not re.search(r"\d$|_\(cosplay\)$", name) and c > 0):
+            seen.add(name)
+            boost = 5 if name == "_".join(words) else 1
+            out.append((ttype in (3, 4), c * boost, c, name))
+    out.sort(reverse=True)
+    return [(n, c) for _, _, c, n in out[:10]]
+
+
+def moebooru_candidates(host: str, words) -> list:
+    rows = []
+    for w in sorted(set(words), key=len, reverse=True)[:3]:
+        try:
+            raw = http_get(f"https://{host}/tag.json?" + urllib.parse.urlencode(
+                {"name": w, "order": "count", "limit": "200"}), 600_000)
+            rows += [(int(t.get("type", 0)), int(t.get("count", 0)), str(t.get("name", "")))
+                     for t in json.loads(raw)]
+        except (ValueError, urllib.error.URLError, OSError):
+            continue
+    return rank_tags(rows, words)
+
+
+def moebooru_search(site: str, q: str, kind: str, page: int) -> list:
+    """Konachan / yande.re: smaller catalogues than Safebooru but clean, well-tagged art."""
+    host = BOORU_SITES[site]
+    words = re.sub(r"[^\w\-]", " ", q).lower().split()
+    tag, STATE["cands"] = "", []
+    if words and "_" in q:
+        tag = "_".join(words)
+    elif words:
+        cands = moebooru_candidates(host, words)
+        STATE["cands"] = [{"tag": n, "count": c} for n, c in cands]
+        tag = cands[0][0] if cands else "_".join(words)
+    STATE["tag"] = tag
+    qs = urllib.parse.urlencode({"tags": f"{tag} rating:safe order:score".strip(), "limit": "100", "page": str(page)})
+    rows = json.loads(http_get(f"https://{host}/post.json?{qs}") or b"[]")
+    bad, out = set(SAFEBOORU_EXCLUDE), []
+    for r in rows:
+        if r.get("rating") != "s" or bad & set(str(r.get("tags", "")).split()):
+            continue
+        w, h = int(r.get("width", 0)), int(r.get("height", 0))
+        if kind == "logo" and (h < w * 1.1 or w < 500):   # portrait art only
+            continue
+        if kind == "wall" and (w < 1600 or w < h):
+            continue
+        out.append({"source": site, "id": str(r["id"]), "thumb": r["preview_url"], "res": f"{w}x{h}",
+                    "page": f"https://{host}/post/show/{r['id']}"})
     return out
 
 
@@ -280,6 +328,14 @@ def resolve_full_url(source: str, pid: str) -> str:
             raise ValueError("no such post")
         r = rows[0]
         return f"https://safebooru.org/images/{r['directory']}/{r['image']}"
+    if source in BOORU_SITES:
+        if not re.fullmatch(r"\d{1,10}", pid):
+            raise ValueError("bad id")
+        host = BOORU_SITES[source]
+        rows = json.loads(http_get(f"https://{host}/post.json?" + urllib.parse.urlencode({"tags": f"id:{pid}"})) or b"[]")
+        if not rows or rows[0].get("rating") != "s":
+            raise ValueError("no such safe post")
+        return str(rows[0]["file_url"])
     if source == "unixporn":
         if not UNIX_ID.fullmatch(pid):
             raise ValueError("bad id")
@@ -293,6 +349,17 @@ def resolve_full_url(source: str, pid: str) -> str:
 # --------------------------------------------------------------- actions
 def have_magick() -> str:
     return shutil.which("magick") or shutil.which("convert") or ""
+
+
+def rembg_bin() -> str:
+    """Optional background remover: on PATH, or the venv scripts/setup-cutout.sh makes."""
+    own = Path(os.environ.get("RICE_REMBG_VENV") or Path.home() / ".local/share/rice/rembg") / "bin/rembg"
+    return shutil.which("rembg") or (str(own) if own.is_file() else "")
+
+
+def is_opaque(im: str, path: Path) -> bool:
+    r = subprocess.run([im, f"{path}[0]", "-format", "%[opaque]", "info:"], capture_output=True, text=True, timeout=60)
+    return r.stdout.strip().lower() != "false"
 
 
 def safe_name(s: str) -> str:
@@ -336,7 +403,7 @@ def _saved(dest: Path, repo_dir, note: str = "") -> dict:
     return out
 
 
-def add_image(source: str, pid: str, kind: str, label: str) -> dict:
+def add_image(source: str, pid: str, kind: str, label: str, cutout: bool = False) -> dict:
     url = resolve_full_url(source, pid)
     data = http_get(url)
     ext = Path(urllib.parse.urlparse(url).path).suffix.lower()
@@ -353,29 +420,51 @@ def add_image(source: str, pid: str, kind: str, label: str) -> dict:
         return _saved(dest, REPO_WALL)
     if kind == "logo" and source == "unixporn":
         raise ValueError("r/unixporn posts are whole-desktop screenshots; use them as wallpapers only")
-    if kind == "logo":
-        im = have_magick()
-        if not im:
-            raise ValueError("ImageMagick (magick) is needed to prepare logos")
-        LOGO_DIR.mkdir(parents=True, exist_ok=True)
-        dest = LOGO_DIR / f"{safe_name(label)}-{pid}.jpg"
-        if dest.exists():
-            return _saved(dest, REPO_LOGO, "already added")
-        src = LOGO_DIR / f".{pid}.src{ext}"
-        tmp = LOGO_DIR / f".{dest.name}.part.jpg"
-        try:
-            src.write_bytes(data)
-            r = subprocess.run([im, f"{src}[0]", "-background", "white", "-alpha", "remove", "-alpha", "off",
-                                "-resize", f"x{LOGO_HEIGHT}", "-strip", "-quality", "90", str(tmp)],
-                               capture_output=True, text=True, timeout=120)
-            if r.returncode != 0 or not tmp.exists():
-                raise ValueError("could not read that image")
-            os.replace(tmp, dest)
-        finally:
-            src.unlink(missing_ok=True)
-            tmp.unlink(missing_ok=True)
-        return _saved(dest, REPO_LOGO)
-    raise ValueError("unknown kind")
+    if kind != "logo":
+        raise ValueError("unknown kind")
+    im = have_magick()
+    if not im:
+        raise ValueError("ImageMagick (magick) is needed to prepare logos")
+    rb = rembg_bin() if cutout else ""
+    if cutout and not rb:
+        raise ValueError("background removal is not set up: run scripts/setup-cutout.sh once")
+    LOGO_DIR.mkdir(parents=True, exist_ok=True)
+    # ids from different sites can match, so only Safebooru keeps the bare id (older files)
+    key = pid if source == "safebooru" else f"{source[0]}{pid}"
+    base = f"{safe_name(label)}-{key}"
+    if any((LOGO_DIR / f"{base}{e}").exists() for e in (".png", ".jpg")):
+        return _saved(next(LOGO_DIR / f"{base}{e}" for e in (".png", ".jpg") if (LOGO_DIR / f"{base}{e}").exists()),
+                      REPO_LOGO, "already added")
+    src = LOGO_DIR / f".{key}.src{ext}"
+    cut = LOGO_DIR / f".{key}.cut.png"
+    tmp = LOGO_DIR / f".{base}.part"
+    try:
+        src.write_bytes(data)
+        work = src
+        if rb:
+            r = subprocess.run([rb, "i", "-m", "isnet-anime", str(src), str(cut)],
+                               capture_output=True, text=True, timeout=300)
+            if r.returncode != 0 or not cut.exists():
+                raise ValueError("background removal failed")
+            work = cut
+        # a cut-out (made here, or already transparent at the source) stays a PNG with its alpha,
+        # trimmed to the figure; a plain picture becomes a JPG as before
+        keep_alpha = bool(rb) or not is_opaque(im, work)
+        if keep_alpha:
+            dest = LOGO_DIR / f"{base}.png"
+            cmd = [im, f"{work}[0]", "-trim", "+repage", "-resize", f"x{LOGO_HEIGHT}", "-strip", f"PNG32:{tmp}"]
+        else:
+            dest = LOGO_DIR / f"{base}.jpg"
+            cmd = [im, f"{work}[0]", "-background", "white", "-alpha", "remove", "-alpha", "off",
+                   "-resize", f"x{LOGO_HEIGHT}", "-strip", "-quality", "90", f"JPEG:{tmp}"]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        if r.returncode != 0 or not tmp.exists():
+            raise ValueError("could not read that image")
+        os.replace(tmp, dest)
+    finally:
+        for f in (src, cut, tmp):
+            f.unlink(missing_ok=True)
+    return _saved(dest, REPO_LOGO, "cut out" if rb else ("transparent" if keep_alpha else ""))
 
 
 def mine() -> dict:
@@ -413,61 +502,124 @@ def remove_image(kind: str, name: str) -> dict:
 PAGE = r"""<!doctype html><meta charset=utf-8><title>Rice image browser</title>
 <meta name=viewport content="width=device-width,initial-scale=1"><meta name=referrer content=no-referrer>
 <style>
-:root{color-scheme:dark}body{margin:0;font:14px system-ui,sans-serif;background:#14151a;color:#d8dae0}
-header{position:sticky;top:0;background:#1b1d24;padding:10px 16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;border-bottom:1px solid #2c2f3a;z-index:2}
-button,input,select{background:#262933;color:inherit;border:1px solid #3a3e4c;border-radius:6px;padding:6px 10px;font:inherit}
-button{cursor:pointer}button:hover{background:#31353f}.tab.on{background:#5b6ee1;border-color:#5b6ee1;color:#fff}
-input[type=text]{width:22em}main{padding:14px 16px}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(var(--w),1fr));gap:10px}
-.card{position:relative;background:#1b1d24;border-radius:8px;overflow:hidden;cursor:pointer;border:2px solid transparent}
-.card:hover{border-color:#5b6ee1}.card img{width:100%;height:var(--h);object-fit:cover;display:block;background:#222}
-.card .m{padding:3px 6px;background:#14151a;font-size:11px;color:#9aa0b0}
-.card.done{border-color:#4caf7a}.card.done::after{content:"✓ added";position:absolute;top:6px;right:6px;background:#4caf7a;color:#000;padding:2px 8px;border-radius:10px;font-size:12px}
-.card.busy{opacity:.5}.card.err{border-color:#d9534f}.rm{position:absolute;top:6px;right:6px;background:#d9534fdd;border:0;color:#fff}
-#msg{margin-left:auto;color:#9aa}#chips{margin:0 0 10px;display:flex;gap:6px;flex-wrap:wrap}#chips button{padding:3px 10px;border-radius:14px;font-size:12px}.card .t{padding:4px 6px;font-size:11px;line-height:1.25;max-height:3.8em;overflow:hidden;color:#b8bccb}.card a.pg{position:absolute;top:6px;left:6px;background:#000b;color:#fff;border-radius:10px;padding:1px 7px;font-size:11px;text-decoration:none;z-index:1}.hint{color:#8a8fa0;margin:0 0 10px}
+:root{color-scheme:dark;--bg:#0d0e11;--bg2:#101217;--hl:#1a1d24;--sel:#2c313b;--line:#242830;--fg:#c8ccd2;--dim:#a2a9b3;--mut:#737b87;--acc:#8fa0b3;--acc2:#a8899a;--ok:#7fb08f;--bad:#c9736f}
+*{box-sizing:border-box}body{margin:0;font:14px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--fg)}
+button,input,select{font:inherit;color:inherit}button{cursor:pointer}
+header{position:sticky;top:0;z-index:5;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(14px);border-bottom:1px solid var(--line)}
+.bar{display:flex;align-items:center;gap:14px;padding:12px 22px;flex-wrap:wrap}
+.brand{font-weight:650;letter-spacing:.02em;color:var(--fg);display:flex;align-items:center;gap:9px;margin-right:6px}
+.brand i{width:10px;height:10px;border-radius:3px;background:linear-gradient(135deg,var(--acc),var(--acc2));display:inline-block}
+.seg{display:inline-flex;background:var(--bg2);border:1px solid var(--line);border-radius:11px;padding:3px;gap:2px}
+.seg button{background:none;border:0;border-radius:8px;padding:6px 14px;color:var(--dim);transition:background .15s,color .15s}
+.seg button:hover{color:var(--fg)}.seg button.on{background:var(--sel);color:#fff;box-shadow:0 1px 0 #ffffff12 inset}
+.seg .n{margin-left:6px;font-size:11px;color:var(--mut)}
+.search{flex:1;min-width:260px;max-width:560px;display:flex;align-items:center;gap:8px;background:var(--bg2);border:1px solid var(--line);border-radius:11px;padding:0 6px 0 14px;transition:border-color .15s,box-shadow .15s}
+.search:focus-within{border-color:var(--acc);box-shadow:0 0 0 3px #8fa0b322}
+.search input{flex:1;background:none;border:0;outline:0;padding:9px 0;min-width:0}.search input::placeholder{color:var(--mut)}
+.search kbd{font:11px ui-monospace,monospace;color:var(--mut);border:1px solid var(--line);border-radius:5px;padding:1px 6px}
+.go{background:var(--acc);color:#0d0e11;border:0;border-radius:8px;padding:6px 14px;font-weight:600}.go:hover{filter:brightness(1.1)}
+.ghost{background:none;border:1px solid var(--line);border-radius:9px;padding:6px 12px;color:var(--dim)}.ghost:hover{border-color:var(--mut);color:var(--fg)}
+.sub{display:flex;align-items:center;gap:10px;padding:0 22px 12px;flex-wrap:wrap}
+.pill{background:var(--bg2);border:1px solid var(--line);border-radius:999px;padding:4px 13px;color:var(--dim);font-size:13px;transition:all .15s}
+.pill:hover{border-color:var(--mut);color:var(--fg)}.pill.on{background:#8fa0b31f;border-color:var(--acc);color:#dfe6ee}
+.pill.off{opacity:.55;cursor:help}.sep{width:1px;height:20px;background:var(--line)}
+main{padding:18px 22px 60px;max-width:1700px;margin:0 auto}
+.hint{color:var(--mut);margin:0 0 12px;max-width:80ch}.chips{display:flex;gap:7px;flex-wrap:wrap;margin:0 0 16px}
+.chips .pill{font-size:12px;padding:3px 11px}
+.grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fill,minmax(var(--w),1fr))}
+.card{position:relative;background:var(--hl);border:1px solid var(--line);border-radius:14px;overflow:hidden;cursor:pointer;transition:transform .15s,border-color .15s,box-shadow .2s}
+.card:hover{transform:translateY(-3px);border-color:var(--acc);box-shadow:0 10px 28px #0009}
+.ph{height:var(--h);display:block;background:#15171c}
+.logo .ph{background:conic-gradient(#1b1e25 25%,#14161b 0 50%,#1b1e25 0 75%,#14161b 0) 0 0/18px 18px}
+.card img{width:100%;height:100%;display:block;object-fit:cover;opacity:0;transition:opacity .35s}.card img.ld{opacity:1}
+.logo .card img{object-fit:contain}
+.ov{position:absolute;inset:auto 0 0 0;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:26px 10px 9px;background:linear-gradient(transparent,#000d);font-size:12px;color:#cfd3da;opacity:0;transition:opacity .15s}
+.card:hover .ov{opacity:1}.ov b{background:var(--acc);color:#0d0e11;border-radius:7px;padding:3px 10px;font-weight:650}
+.t{padding:8px 11px;font-size:12px;color:var(--dim);line-height:1.3;max-height:3.9em;overflow:hidden}
+.pg{position:absolute;top:8px;left:8px;background:#000a;color:#fff;border-radius:8px;padding:2px 8px;font-size:12px;text-decoration:none;opacity:0;transition:opacity .15s;z-index:1}
+.card:hover .pg{opacity:1}
+.badge{position:absolute;top:8px;right:8px;border-radius:8px;padding:3px 10px;font-size:12px;font-weight:650;display:none;z-index:1}
+.card.done{border-color:var(--ok)}.card.done .badge{display:block;background:var(--ok);color:#0d0e11}
+.card.busy{opacity:.55;pointer-events:none}.card.err{border-color:var(--bad)}
+.rm{position:absolute;top:8px;right:8px;background:#a04440ee;border:0;border-radius:8px;color:#fff;padding:3px 11px;z-index:1;opacity:0;transition:opacity .15s}.card:hover .rm{opacity:1}
+.sk{height:var(--h);border-radius:14px;background:linear-gradient(100deg,var(--hl) 30%,#232731 50%,var(--hl) 70%) 0 0/300% 100%;animation:sh 1.3s infinite}
+@keyframes sh{to{background-position:-300% 0}}
+.empty{grid-column:1/-1;text-align:center;color:var(--mut);padding:60px 0}.empty b{display:block;color:var(--dim);font-size:16px;margin-bottom:6px}
+#more{display:block;margin:24px auto 0}
+#toast{position:fixed;left:50%;bottom:22px;transform:translate(-50%,30px);background:var(--sel);border:1px solid var(--line);border-radius:12px;padding:10px 18px;max-width:80vw;overflow-wrap:anywhere;box-shadow:0 12px 36px #000a;opacity:0;pointer-events:none;transition:all .25s;z-index:9}
+#toast.show{opacity:1;transform:translate(-50%,0)}#toast.bad{border-color:var(--bad)}#toast.good{border-color:var(--ok)}
 </style>
 <header>
-<button class="tab on" data-t=wall>Wallpapers</button><button class=tab data-t=logo>Logos</button><button class=tab data-t=mine>My images</button>
-<span id=sf><input type=text id=q placeholder="search, e.g. aizen, nord, forest, city night">
-<select id=src></select>
-<button id=go>Search</button></span><span id=msg></span><button id=quit>Quit</button>
-</header><main><p class=hint id=hint></p><div id=chips></div><div class=grid id=grid></div>
-<p><button id=more style="display:none">Load more</button></p></main>
+<div class=bar>
+ <span class=brand><i></i>Rice images</span>
+ <span class=seg id=tabs><button class="tab on" data-t=wall>Wallpapers</button><button class=tab data-t=logo>Logos</button><button class=tab data-t=mine>My images<span class=n id=mn></span></button></span>
+ <label class=search id=sf><input type=text id=q placeholder="Search a character, theme or place…" autocomplete=off><kbd>/</kbd><button class=go id=go>Search</button></label>
+ <span style="flex:1"></span><button class=ghost id=quit>Quit</button>
+</div>
+<div class=sub id=sub><span class=seg id=srcs></span><span class=sep id=sep style="display:none"></span><span id=filters style="display:flex;gap:8px"></span></div>
+</header>
+<main><p class=hint id=hint></p><div class=chips id=chips></div><div class=grid id=grid></div><button class=ghost id=more style="display:none">Load more</button></main>
+<div id=toast></div>
 <script>
-const T=new URLSearchParams(location.search).get('t');let tab='wall',page=1;
-const $=s=>document.querySelector(s),msg=t=>$('#msg').textContent=t;
+const P=new URLSearchParams(location.search),T=P.get('t');let tab='wall',src='wallhaven',page=1,info={},cut=false,cc=false,tt;
+const $=s=>document.querySelector(s),esc=x=>String(x).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function toast(t,k){const e=$('#toast');e.textContent=t;e.className='show '+(k||'');clearTimeout(tt);tt=setTimeout(()=>e.className='',k==='bad'?7000:4500)}
 async function api(path,body){const r=await fetch(path,{method:'POST',headers:{'X-Token':T,'Content-Type':'application/json'},body:JSON.stringify(body||{})});
  const j=await r.json().catch(()=>({ok:false,error:'bad response'}));if(!r.ok||j.ok===false)throw new Error(j.error||r.status);return j}
-const SRC={wall:[['wallhaven','Wallhaven'],['unixporn','r/unixporn (dotfiles.lol)']],logo:[['safebooru','Safebooru (characters)'],['wallhaven','Wallhaven']]};
-const THEMEQ={wall:[['Nord','nord'],['Nord · snow','nord snow'],['Gruvbox','gruvbox'],['Rosé Pine','rose pine'],['Tokyo Night','tokyo night'],['Minimal dark','minimal dark'],['Black & white','monochrome'],['Cyberpunk city','cyberpunk city']],
- unixporn:[['sway','sway'],['hyprland','hyprland'],['Nord','nord'],['Gruvbox','gruvbox'],['Rosé Pine','rose pine'],['Tokyo Night','tokyo night'],['Catppuccin','catppuccin'],['minimal','minimal'],['black & white','monochrome']]};
-function chips(list){const c=$('#chips');c.innerHTML='';for(const [label,q] of list){const b=document.createElement('button');b.textContent=label;b.onclick=()=>{$('#q').value=q;search(true)};c.appendChild(b)}}
+const SRC={wall:[['wallhaven','Wallhaven'],['unixporn','r/unixporn'],['konachan','Konachan'],['yandere','yande.re']],
+ logo:[['safebooru','Safebooru'],['yandere','yande.re'],['wallhaven','Wallhaven']]};
+const SH={wallhaven:'Wallhaven, safe-for-work only',unixporn:'whole-desktop screenshots from r/unixporn via dotfiles.lol — the ↗ on a card opens its page with the dotfiles repo',konachan:'Konachan (safe rating): wallpaper-grade anime art, searched by tag (landscape, city, night…) or character',yandere:'yande.re (safe rating): high-quality scans',safebooru:'Safebooru: the biggest catalogue, best for characters'};
+const THEMEQ={wallhaven:[['Nord','nord'],['Nord · snow','nord snow'],['Gruvbox','gruvbox'],['Rosé Pine','rose pine'],['Tokyo Night','tokyo night'],['Minimal dark','minimal dark'],['Black & white','monochrome'],['Cyberpunk city','cyberpunk city']],
+ unixporn:[['sway','sway'],['hyprland','hyprland'],['Nord','nord'],['Gruvbox','gruvbox'],['Rosé Pine','rose pine'],['Tokyo Night','tokyo night'],['Catppuccin','catppuccin'],['minimal','minimal'],['black & white','monochrome']],
+ konachan:[['landscape','landscape'],['city','city'],['night','night'],['sunset','sunset'],['sky','sky'],['forest','forest'],['snow','snow']],yandere:[['landscape','landscape'],['scenic','scenic'],['night','night'],['sky','sky'],['snow','snow']]};
+const LOGOQ=[['Aizen','aizen'],['Ulquiorra','ulquiorra'],['Grimmjow','grimmjow'],['Rukia','rukia'],['Orihime','orihime'],['Ichigo','ichigo'],['Zero Two','zero two'],['Mai Sakurajima','mai sakurajima']];
+function chips(list){const c=$('#chips');c.innerHTML='';for(const [l,q] of list){const b=document.createElement('button');b.className='pill';b.textContent=l;b.onclick=()=>{$('#q').value=q;search(true)};c.appendChild(b)}}
+function pills(){$('#srcs').innerHTML=SRC[tab].map(([v,l])=>`<button data-s=${v} class="${v===src?'on':''}">${l}</button>`).join('');
+ document.querySelectorAll('#srcs button').forEach(b=>b.onclick=()=>{src=b.dataset.s;pills();hints();search(true)});
+ const f=$('#filters');f.innerHTML='';let any=false;
+ if(tab==='logo'){any=true;
+  if(src==='safebooru'){const b=document.createElement('button');b.className='pill'+(cut?' on':'');b.textContent='Transparent only';b.title='Only art that already has a transparent background';b.onclick=()=>{cut=!cut;pills();search(true)};f.appendChild(b)}
+  const c=document.createElement('button');c.className='pill'+(cc&&info.cutout?' on':'')+(info.cutout?'':' off');c.textContent='Cut out background on add';
+  c.title=info.cutout?'Remove the background with rembg when you click Add':'Not set up. Run scripts/setup-cutout.sh once (about 800 MB), then restart this tool.';
+  c.onclick=()=>{if(!info.cutout)return toast('Cut-outs need a one-time setup: run scripts/setup-cutout.sh, then restart this tool.','bad');cc=!cc;pills()};f.appendChild(c)}
+ $('#sep').style.display=any?'':'none'}
+function hints(){$('#hint').textContent=tab==='mine'?'Everything you added. Remove sends a file to the Trash, so you can restore it.':
+ (tab==='wall'?'Click a wallpaper to save it where Settings → Wallpaper lists it. ':'Click a picture to add it as a terminal logo (Super+Ctrl+T picks it). ')+(SH[src]||'')+'.'}
 function setTab(t){tab=t;page=1;document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('on',b.dataset.t===t));
- $('#sf').style.display=t==='mine'?'none':'';$('#chips').innerHTML='';
- if(t!=='mine'){const keep=$('#src').value;$('#src').innerHTML=SRC[t].map(([v,l])=>`<option value=${v}>${l}</option>`).join('');if(SRC[t].some(x=>x[0]===keep))$('#src').value=keep;$('#src').onchange=()=>{chips(THEMEQ[$('#src').value]||[]);search(true)};chips(THEMEQ[$('#src').value]||[])}
- const g=$('#grid');g.style.setProperty('--w',t==='wall'?'260px':'170px');g.style.setProperty('--h',t==='wall'?'150px':'240px');
- $('#hint').textContent=t==='wall'?'Click a wallpaper to add it to ~/.config/rice/wallpapers (Settings → Wallpaper lists it). "r/unixporn" posts are whole-desktop screenshots: the ↗ link on a card opens its dotfiles.lol page, where the wallpaper and dotfiles repo are linked.':
-  t==='logo'?'Click a picture to add it as a terminal logo (Super+Ctrl+T picks it). Type a character (ulquiorra); if the tag is wrong, click the right one in the chips.':
-  'Everything you added. Remove sends a file to the Trash, so you can restore it.';
- t==='mine'?loadMine():search(true)}
-async function search(reset){if(reset){$('#grid').innerHTML='';page=1}msg('searching…');
- try{const j=await api('/api/search',{kind:tab,q:$('#q').value,source:$('#src').value,page});
-  if(j.cands&&j.cands.length>1)chips(j.cands.slice(0,8).map(c=>[c.tag+' ('+c.count+')',c.tag]));for(const it of j.items)card(it);$('#more').style.display=j.items.length?'':'none';msg(j.items.length?(j.tag?'tag: '+j.tag+' — wrong character? pick another chip above':''):'nothing found'+(j.tag?' for tag '+j.tag:''))}catch(e){msg('error: '+e.message)}}
+ const m=t==='mine';$('#sf').style.display=m?'none':'';$('#sub').style.display=m?'none':'';$('#chips').innerHTML='';
+ if(!m){if(!SRC[t].some(x=>x[0]===src))src=SRC[t][0][0];pills()}
+ const g=$('#grid');g.className='grid '+t;g.style.setProperty('--w',t==='wall'?'280px':'190px');g.style.setProperty('--h',t==='wall'?'165px':'270px');
+ hints();m?loadMine():(chips(t==='logo'?LOGOQ:(THEMEQ[src]||[])),search(true))}
+async function search(reset){const g=$('#grid');if(reset){g.innerHTML='';page=1;$('#more').style.display='none'}
+ const sk=[];for(let i=0;i<8;i++){const d=document.createElement('div');d.className='sk';g.appendChild(d);sk.push(d)}
+ try{const j=await api('/api/search',{kind:tab,q:$('#q').value,source:src,page,cutout:cut});sk.forEach(d=>d.remove());
+  if(j.cands&&j.cands.length>1)chips(j.cands.slice(0,8).map(c=>[c.tag+' · '+c.count,c.tag]));
+  for(const it of j.items)card(it);$('#more').style.display=j.items.length?'':'none';
+  if(!g.children.length)g.innerHTML=`<div class=empty><b>Nothing found${j.tag?' for “'+esc(j.tag)+'”':''}</b>${tab==='logo'&&cut?'Try turning off “Transparent only”, or ':'Try '}another source above or another spelling.</div>`;
+  else if(j.tag&&reset)toast('Showing tag “'+j.tag+'”. Wrong one? Pick another chip.')}
+ catch(e){sk.forEach(d=>d.remove());toast('Search failed: '+e.message,'bad')}}
 function card(it){const d=document.createElement('div');d.className='card';
- const esc=x=>String(x).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
- d.innerHTML=`<a class=pg href="${esc(it.page)}" target=_blank rel="noopener noreferrer">↗</a><img loading=lazy referrerpolicy=no-referrer src="${esc(it.thumb)}"><div class=m>${esc(it.res)}${it.source==='unixporn'?'':' · '+esc(it.source)}</div>${it.title?`<div class=t>${esc(it.title)}</div>`:''}`;
+ d.innerHTML=`<a class=pg href="${esc(it.page)}" target=_blank rel="noopener noreferrer">↗</a><span class=badge>✓ Added</span><span class=ph><img referrerpolicy=no-referrer src="${esc(it.thumb)}"></span><div class=ov><span>${esc(it.res)}${it.source==='unixporn'?'':' · '+esc(it.source)}</span><b>＋ Add</b></div>${it.title?`<div class=t>${esc(it.title)}</div>`:''}`;
+ const im=d.querySelector('img');im.onload=()=>im.classList.add('ld');im.onerror=()=>{im.classList.add('ld');im.alt='preview unavailable'};
  d.querySelector('.pg').onclick=e=>e.stopPropagation();
- d.onclick=async()=>{if(d.classList.contains('done')||d.classList.contains('busy'))return;d.classList.add('busy');msg('adding…');
-  try{const j=await api('/api/add',{kind:tab,source:it.source,id:it.id,label:$('#q').value});d.classList.remove('busy','err');d.classList.add('done');msg((j.note==='already added'?'already had ':'saved ')+j.saved.join('  +  '))}
-  catch(e){d.classList.remove('busy');d.classList.add('err');msg('error: '+e.message)}};$('#grid').appendChild(d)}
-async function loadMine(){$('#grid').innerHTML='';$('#more').style.display='none';const j=await api('/api/mine');
- for(const k of ['wall','logo'])for(const n of j[k]){const d=document.createElement('div');d.className='card';d.style.cursor='default';
-  d.innerHTML=`<img loading=lazy src="/img/${k}/${encodeURIComponent(n)}?t=${T}"><div class=m>${k==='wall'?'wallpaper':'logo'} · ${n}</div><button class=rm>Remove</button>`;
-  d.querySelector('.rm').onclick=async()=>{try{const r=await api('/api/remove',{kind:k,name:n});d.remove();msg(r.note)}catch(e){msg('error: '+e.message)}};
-  $('#grid').appendChild(d)}if(!$('#grid').children.length)msg('nothing added yet')}
+ d.onclick=async()=>{if(d.classList.contains('done'))return;d.classList.add('busy');toast(cc&&tab==='logo'?'Adding and cutting out the background… (a few seconds)':'Adding…');
+  try{const j=await api('/api/add',{kind:tab,source:it.source,id:it.id,label:$('#q').value,cutout:cc&&tab==='logo'});d.classList.remove('busy','err');d.classList.add('done');
+   toast((j.note==='already added'?'Already had it: ':'Saved'+(j.note?' ('+j.note+')':'')+': ')+j.saved.join('  +  '),'good');cnt()}
+  catch(e){d.classList.remove('busy');d.classList.add('err');toast('Could not add: '+e.message,'bad')}};$('#grid').appendChild(d)}
+async function cnt(){try{const j=await api('/api/mine');$('#mn').textContent=j.wall.length+j.logo.length}catch(e){}}
+async function loadMine(){const g=$('#grid');g.innerHTML='';$('#more').style.display='none';const j=await api('/api/mine');
+ for(const k of ['wall','logo'])for(const n of j[k]){const d=document.createElement('div');d.className='card '+k;d.style.cursor='default';
+  d.innerHTML=`<span class=ph><img class=ld loading=lazy src="/img/${k}/${encodeURIComponent(n)}?t=${T}"></span><div class=t>${k==='wall'?'wallpaper':'logo'} · ${esc(n)}</div><button class=rm>Remove</button>`;
+  d.querySelector('.rm').onclick=async()=>{try{const r=await api('/api/remove',{kind:k,name:n});d.remove();toast(r.note,'good');cnt()}catch(e){toast('Could not remove: '+e.message,'bad')}};g.appendChild(d)}
+ $('#mn').textContent=j.wall.length+j.logo.length;if(!g.children.length)g.innerHTML='<div class=empty><b>Nothing added yet</b>Pick something from Wallpapers or Logos.</div>'}
 document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>setTab(b.dataset.t));
-$('#go').onclick=()=>search(true);$('#q').onkeydown=e=>{if(e.key==='Enter')search(true)};
-$('#more').onclick=()=>{page++;search(false)};$('#quit').onclick=async()=>{await api('/api/quit').catch(()=>{});document.body.innerHTML='<p style=padding:2em>Stopped. You can close this tab.</p>'};
-const P=new URLSearchParams(location.search);if(P.get('q'))$('#q').value=P.get('q');const T0=['wall','logo','mine'].includes(P.get('tab'))?P.get('tab'):'wall';if(P.get('src')&&T0!=='mine'){tab=T0;$('#src').innerHTML=SRC[T0].map(([v,l])=>`<option value=${v}>${l}</option>`).join('');$('#src').value=P.get('src');}setTab(T0);
+$('#go').onclick=e=>{e.preventDefault();search(true)};$('#q').onkeydown=e=>{if(e.key==='Enter')search(true)};
+document.addEventListener('keydown',e=>{if(e.key==='/'&&document.activeElement!==$('#q')&&tab!=='mine'){e.preventDefault();$('#q').focus()}});
+$('#more').onclick=()=>{page++;search(false)};
+$('#quit').onclick=async()=>{await api('/api/quit').catch(()=>{});document.body.innerHTML='<p style="padding:3em;color:#a2a9b3">Stopped. You can close this tab.</p>'};
+(async()=>{try{info=await api('/api/info')}catch(e){}cnt();
+ if(P.get('q'))$('#q').value=P.get('q');const t0=['wall','logo','mine'].includes(P.get('tab'))?P.get('tab'):'wall';
+ if(P.get('src'))src=P.get('src');setTab(t0)})();
 </script>"""
 
 
@@ -492,7 +644,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy",
-                         "default-src 'self'; img-src 'self' https://*.wallhaven.cc https://safebooru.org https://i.redd.it https://preview.redd.it data:; "
+                         "default-src 'self'; img-src 'self' https://*.wallhaven.cc https://safebooru.org https://i.redd.it https://preview.redd.it https://konachan.net https://*.yande.re data:; "
                          "style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'")
         self.end_headers()
         self.wfile.write(body)
@@ -532,20 +684,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 page = max(1, min(page, 50))
                 if kind == "wall" and src == "unixporn":
                     items = unixporn_search(q, page)
+                elif src in BOORU_SITES and kind in ("wall", "logo"):
+                    items = moebooru_search(src, q, kind, page)
                 elif kind == "wall":
                     items = wallhaven_search(q, "wall", page)
                 elif kind == "logo" and src == "safebooru":
-                    items = safebooru_search(q, page)
+                    items = safebooru_search(q, page, bool(body.get("cutout")))
                 elif kind == "logo":
                     items = wallhaven_search(q, "logo", page)
                 else:
                     raise ValueError("bad search")
+                tagged = src in BOORU_SITES or (kind == "logo" and src == "safebooru")
                 return self._json(200, {"ok": True, "items": items,
-                                        "tag": STATE["tag"] if (kind == "logo" and src == "safebooru") else "",
-                                        "cands": STATE["cands"] if (kind == "logo" and src == "safebooru") else []})
+                                        "tag": STATE["tag"] if tagged else "",
+                                        "cands": STATE["cands"] if tagged else []})
             if path == "/api/add":
                 return self._json(200, add_image(str(body.get("source")), str(body.get("id")),
-                                                 str(body.get("kind")), str(body.get("label", ""))))
+                                                 str(body.get("kind")), str(body.get("label", "")),
+                                                 bool(body.get("cutout"))))
+            if path == "/api/info":
+                return self._json(200, {"ok": True, "cutout": bool(rembg_bin()), "magick": bool(have_magick())})
             if path == "/api/mine":
                 return self._json(200, mine())
             if path == "/api/remove":
