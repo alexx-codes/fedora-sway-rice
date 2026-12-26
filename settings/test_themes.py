@@ -68,6 +68,7 @@ class SwitcherBase(unittest.TestCase):
         self.ff.write_text('{"logo": {\n  "source": "~/.config/fastfetch/images/img4.png",\n  "type": "kitty-direct"\n}}\n')
         self.env = dict(os.environ, RICE_DIR=str(self.rice),
                         XDG_CONFIG_HOME=str(self.cfg), PATH=os.environ["PATH"],
+                        RICE_CACHE_DIR=str(self.tmp / "cache"),   # menu thumbnails: never the real ~/.cache
                         # rejected-theme cases call notify-send; a dead bus keeps
                         # the test run from popping real notifications on your desktop
                         DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent")
@@ -285,20 +286,38 @@ class TestMenus(SwitcherBase):
         return subprocess.run([str(self.rice / "scripts/theme-switch.sh"), *args],
                               env=env, capture_output=True, text=True)
 
-    def rows(self):
+    def raw_rows(self):
         return Path(str(self.log) + ".rows").read_text().splitlines()
+
+    def rows(self):
+        """Visible labels only: rofi rows are 'label\\0icon\\x1f<path>\\x1fmeta\\x1f<words>'."""
+        return [r.split("\0")[0] for r in self.raw_rows()]
 
     def test_theme_menu_lists_every_theme_and_marks_the_current(self):
         self.menu("--no-reload")
         rows = self.rows()
         self.assertEqual(len(rows), len(THEMES))
         self.assertEqual([r for r in rows if r.startswith("●")], ["●  Ashfall"])
+        self.assertTrue(rows[0].startswith("●"))                      # the active theme is on top...
+        rest = [r.strip().lower() for r in rows[1:]]
+        self.assertEqual(rest, sorted(rest))                          # ...then A-Z
         args = Path(str(self.log) + ".args").read_text()
-        self.assertIn("-selected-row\n" + str(next(i for i, r in enumerate(rows) if r.startswith("●"))), args)
+        self.assertIn("-selected-row\n0", args)
+        self.assertIn("-matching\nfuzzy", args); self.assertIn("-show-icons", args)
+
+    def test_the_active_theme_is_pinned_on_top_even_when_it_is_not_first_alphabetically(self):
+        self.assertEqual(self.run_sw("--no-reload", "tokyo-night").returncode, 0)
+        self.menu("--no-reload")
+        rows = self.rows()
+        self.assertEqual(rows[0], "●  Tokyo Night")
+        rest = [r.strip().lower() for r in rows[1:]]
+        self.assertEqual(rest, sorted(rest))
+        self.assertEqual(len([r for r in rows if r.startswith("●")]), 1)
 
     def test_theme_menu_pick_applies_that_theme(self):
-        want = [l.split("\t")[0] for l in self.run_sw("--list").stdout.splitlines()]
-        idx = want.index("nord")
+        self.menu("--no-reload")                                       # learn the menu order
+        names = [r.strip(" ●").lower() for r in self.rows()]
+        idx = names.index("nord")
         r = self.menu("--no-reload", pick=idx)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.run_sw("--current").stdout.strip(), "nord")
@@ -325,13 +344,76 @@ class TestMenus(SwitcherBase):
                          (called.read_text() if called.exists() else ""))
 
     def test_logo_menu_lists_all_logos_and_pick_sets_one(self):
-        ids = [l.split("\t")[0] for l in self.run_sw("--logos").stdout.splitlines()]
+        ids = [l.split("\t")[0] for l in self.run_sw("--logos").stdout.splitlines()]   # same order as the menu
         r = self.menu("--logo", pick=ids.index("rose-pine"))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(len(self.rows()), len(ids))
         if shutil.which("magick") or shutil.which("convert"):
             png = (self.cfg / "fastfetch/images/theme-logo.png").read_bytes()
             self.assertTrue(png.startswith(b"\x89PNG"))
+
+    def touch_age(self, name, days):
+        import time
+        f = next((self.rice / "themes/logos/more").glob(name + ".*"))
+        t = time.time() - days * 86400
+        os.utime(f, (t, t))
+
+    def logo_ids(self):
+        return [l.split("\t")[0] for l in self.run_sw("--logos").stdout.splitlines()]
+
+    def test_logo_menu_puts_new_logos_first_newest_on_top_then_a_to_z(self):
+        more = self.rice / "themes/logos/more"
+        src = next(more.glob("*.png"))
+        for n in ("zeta-1", "alpha-2", "mid-3"):
+            shutil.copy(src, more / f"{n}.png")
+        for n, d in (("zeta-1", 1), ("alpha-2", 3), ("mid-3", 2)):    # alpha oldest, zeta newest
+            self.touch_age(n, d)
+        for p in more.glob("*.png"):                                   # everything else is old
+            if p.stem not in ("zeta-1", "alpha-2", "mid-3"):
+                os.utime(p, (1_600_000_000, 1_600_000_000))
+        ids = self.logo_ids()
+        self.assertEqual(ids[:3], ["more/zeta-1", "more/mid-3", "more/alpha-2"])      # newest first
+        labels = [l.split("\t")[1].lower() for l in self.run_sw("--logos").stdout.splitlines()][3:]
+        self.assertEqual(labels, sorted(labels))                                         # the rest A-Z
+        self.assertEqual(len(ids), len(set(ids)))
+
+    def test_logo_menu_is_plain_a_to_z_when_nothing_is_new(self):
+        for p in (self.rice / "themes/logos").rglob("*.*"):
+            os.utime(p, (1_600_000_000, 1_600_000_000))
+        labels = [l.split("\t")[1].lower() for l in self.run_sw("--logos").stdout.splitlines()]
+        self.assertEqual(labels, sorted(labels))
+
+    def test_new_window_is_configurable(self):
+        self.touch_age(next((self.rice / "themes/logos/more").glob("*.png")).stem, 10)
+        first = next((self.rice / "themes/logos/more").glob("*.png")).stem
+        r = subprocess.run([str(self.rice / "scripts/theme-switch.sh"), "--logos"], env=dict(self.env, RICE_NEW_DAYS="30"),
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0)
+        self.assertIn(f"more/{first}", r.stdout)
+
+    def test_logo_rows_carry_an_icon_and_search_words(self):
+        self.menu("--logo")
+        raw = self.raw_rows()
+        self.assertEqual(len(raw), len(self.logo_ids()))
+        for r in raw:
+            label, _, rest = r.partition("\0icon\x1f")
+            icon, _, meta = rest.partition("\x1fmeta\x1f")
+            self.assertTrue(label and icon.endswith(".png") and os.path.isfile(icon), r)
+        aizen = next(r for r in raw if "Aizen" in r and "more" not in r.split("\0")[0])
+        self.assertIn("aizen", aizen.lower().split("meta")[1])             # typing "aizen" finds it
+        self.assertIn("bleach", aizen.lower().split("meta")[1])
+
+    @unittest.skipUnless(shutil.which("magick") or shutil.which("convert"), "ImageMagick needed")
+    def test_thumbnails_are_small_cached_and_leave_the_originals_alone(self):
+        self.menu("--logo")
+        thumbs = list((self.tmp / "cache/thumbs").glob("*.png"))
+        self.assertTrue(thumbs)
+        im = shutil.which("magick") or shutil.which("convert")
+        h = int(subprocess.run([im, str(thumbs[0]), "-format", "%h", "info:"], capture_output=True, text=True).stdout)
+        self.assertLessEqual(h, 96)
+        before = {p: p.stat().st_mtime for p in thumbs}
+        self.menu("--logo")                                               # second run reuses them
+        self.assertEqual(before, {p: p.stat().st_mtime for p in before})
 
     def test_logo_menu_escape_changes_nothing(self):
         self.menu("--logo")

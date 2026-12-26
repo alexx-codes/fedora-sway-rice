@@ -79,7 +79,14 @@ The switcher changes colors only — wallpaper is untouched.
 Each theme also has its own terminal anime logo (`themes/logos/<theme>.jpg`, shown by
 fastfetch when a terminal opens) that swaps in when you switch. `$mod+Ctrl+t` opens a second
 menu of every logo — the six defaults plus extras in `themes/logos/more/` (Bleach: Aizen, Grimmjow, Ulquiorra, Rukia, Orihime, plus a few Bunny Girl Senpai and More Than a Married Couple) — if you want a
-different one for now. Switching themes puts that theme's own logo back. Wallpapers for each
+different one for now. Switching themes puts that theme's own logo back.
+
+Both menus (`$mod+Shift+t` themes, `$mod+Ctrl+t` logos) show a thumbnail beside each name and are
+type-to-search: the match is fuzzy and also reads hidden keywords, so "aizen", "bleach" or "rose" find
+their rows. The logo menu lists logos you added in the last 7 days first, newest on top, then everything else
+A-Z (`RICE_NEW_DAYS=30` widens the window). The theme menu pins the active theme (●) on top, then A-Z.
+Thumbnails are cached small in `~/.cache/rice/thumbs` (safe to delete). Esc cancels; Enter applies and
+shows a notification, as before. Wallpapers for each
 theme are listed in `themes/wallpapers/` (`CREDITS.md`, `MORE.md`); they are installed to the
 folder Settings → Wallpaper lists, never applied automatically.
 

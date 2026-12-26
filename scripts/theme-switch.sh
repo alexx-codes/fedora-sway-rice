@@ -32,6 +32,8 @@ RICE="${RICE_DIR:-$HOME/.config/rice}"
 CFG="${XDG_CONFIG_HOME:-$HOME/.config}"
 THEMES="$RICE/themes"
 ACTIVE_FILE="$RICE/active-theme"
+THUMBS="${RICE_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/rice}/thumbs"
+NEW_DAYS="${RICE_NEW_DAYS:-7}"   # logos added within this many days are listed first in the menu
 
 # env_get <file> <KEY> — read KEY=value from a palette without sourcing it.
 env_get() { sed -n "s/^$2=//p" "$1" | head -n1 | tr -d '"'; }
@@ -106,12 +108,16 @@ logo_file() {
     return 1
 }
 
-list_logos() {
-    local f s n name series base
+# logo_rows — one line per logo: group, sort key, id, label, file, search keywords (tab separated).
+# Logos added in the last $NEW_DAYS days are group 0 (newest first); everything else is group 1 (A-Z).
+logo_rows() {
+    local f s n name series base mt lbl grp key cutoff
+    cutoff=$(( $(date +%s) - NEW_DAYS * 86400 ))
     for s in $(slugs); do
-        logo_file "$s" >/dev/null || continue
+        f=$(logo_file "$s") || continue
         name=$(env_get "$THEMES/$s.env" NAME)
-        printf '%s\t%s\n' "$s" "${name:-$s} theme (default)"
+        lbl="${name:-$s} theme (default)"
+        printf '1\t%s\t%s\t%s\t%s\t%s\n' "${lbl,,}" "$s" "$lbl" "$f" "$s ${name:-} theme default"
     done
     for f in "$RICE"/themes/logos/more/*.png "$RICE"/themes/logos/more/*.jpg; do
         [ -f "$f" ] || continue
@@ -119,7 +125,39 @@ list_logos() {
         # names are <what you searched>-<id>: "zero-two-123" -> "zero two · 123"
         base="${n%-*}"; [ "$base" = "$n" ] && base="$n"
         series=$(logo_series "$base"); [ "$series" = "$base" ] && series="${base//-/ }"
-        printf 'more/%s\t%s · %s\n' "$n" "$series" "${n##*-}"
+        lbl="$series · ${n##*-}"
+        mt=$(stat -c %Y "$f" 2>/dev/null || echo 0)
+        if [ "$mt" -ge "$cutoff" ]; then grp=0; key=$(printf '%012d' $(( 999999999999 - mt )))
+        else grp=1; key="${lbl,,}"; fi
+        printf '%s\t%s\tmore/%s\t%s\t%s\t%s\n' "$grp" "$key" "$n" "$lbl" "$f" "${base//-/ } $series ${n##*-}"
+    done
+}
+# list_logos_sorted — logo_rows in menu order: new ones first (newest on top), then A-Z.
+list_logos_sorted() { logo_rows | LC_ALL=C sort -t$'\t' -k1,1n -k2,2 -k3,3; }
+# list_logos — "id<TAB>label" in menu order (what --logos prints).
+list_logos() { list_logos_sorted | cut -f3,4; }
+
+# thumb_of <image> — a small cached PNG for the menu (rofi would otherwise load a full 849 px picture
+# per row), on a dark tile so white or transparent art shows on any rofi theme. Falls back to the image itself if ImageMagick is missing or fails.
+thumb_of() {
+    local f="$1" im key out
+    im=$(command -v magick || command -v convert) || { echo "$f"; return 0; }
+    key=$(printf 'v2 %s %s' "$f" "$(stat -c %Y "$f" 2>/dev/null)" | md5sum | cut -d' ' -f1)
+    out="$THUMBS/$key.png"
+    if [ ! -f "$out" ]; then
+        mkdir -p "$THUMBS" 2>/dev/null \
+            && "$im" "${f}[0]" -thumbnail 72x96 -background "#262a33" -alpha remove -alpha off \
+               -gravity center -extent 72x96 "PNG:$out.tmp.$$" 2>/dev/null \
+            && mv "$out.tmp.$$" "$out" || { rm -f "$out.tmp.$$"; echo "$f"; return 0; }
+    fi
+    echo "$out"
+}
+# menu_rows — read "label<TAB>image<TAB>keywords" lines and print rofi rows with an icon and hidden
+# search words (rofi's \0icon / meta row options), so typing "bleach" or "aizen" finds a row.
+menu_rows() {
+    local label img kw
+    while IFS=$'\t' read -r label img kw; do
+        printf '%s\0icon\x1f%s\x1fmeta\x1f%s\n' "$label" "$(thumb_of "$img")" "$kw"
     done
 }
 
@@ -136,14 +174,16 @@ apply_logo() { # apply_logo <id>
     notify-send -a "theme" "Terminal logo" "$id — open a new terminal to see it" 2>/dev/null || true
     echo "logo set to $id"
 }
-
 pick_logo_with_rofi() {
     require_cmd rofi
-    local ids=() labels=() id label idx
-    while IFS=$'\t' read -r id label; do ids+=("$id"); labels+=("$label"); done < <(list_logos)
-    if [ ${#ids[@]} -eq 0 ]; then notify_fail "No logos found" "Expected images in $RICE/themes/logos"; return 1; fi
-    idx=$(printf '%s\n' "${labels[@]}" | rofi -dmenu -i -p "Logo" -format i -no-custom \
-          -theme-str 'window {width: 30em;}') || return 0
+    local rows ids=() idx
+    rows=$(list_logos_sorted)
+    if [ -z "$rows" ]; then notify_fail "No logos found" "Expected images in $RICE/themes/logos"; return 1; fi
+    while IFS=$'\t' read -r _ _ id _; do ids+=("$id"); done <<<"$rows"
+    # newest first, then A-Z; type to search (name, series, character). Esc cancels.
+    idx=$(cut -f4,5,6 <<<"$rows" | menu_rows \
+          | rofi -dmenu -show-icons -matching fuzzy -i -p "Logo" -format i -no-custom \
+                 -theme-str 'window {width: 34em;} listview {lines: 9;} element-icon {size: 3.4em;} element-text {vertical-align: 0.5;}') || return 0
     [ -n "$idx" ] || return 0
     apply_logo "${ids[$idx]}"
 }
@@ -250,22 +290,27 @@ apply_theme() { # apply_theme <slug> <reload: 1|0>
 pick_with_rofi() { # pick_with_rofi <reload: 1|0>
     require_cmd rofi
     local reload="${1:-1}"
-    local cur idx i=0 sel=0 slug name mark labels=() slugs_arr=()
+    local cur idx slug name mark labels=() slugs_arr=() input="" img rows
     cur=$(current)
+    # active theme first, then A-Z by name
+    rows=$(list_themes | awk -F'\t' '{ print ($3=="*" ? 0 : 1) "\t" tolower($2) "\t" $0 }' \
+           | LC_ALL=C sort -t$'\t' -k1,1n -k2,2 | cut -f3-)
     while IFS=$'\t' read -r slug name mark; do
+        [ -n "$slug" ] || continue
         slugs_arr+=("$slug")
-        if [ "$mark" = "*" ]; then labels+=("●  $name"); sel=$i; else labels+=("   $name"); fi
-        i=$((i + 1))
-    done < <(list_themes)
+        if [ "$mark" = "*" ]; then labels+=("●  $name"); else labels+=("   $name"); fi
+        img=$(logo_file "$slug") || img=""
+        input+="${labels[-1]}"$'\t'"$img"$'\t'"$slug $name"$'\n'
+    done <<<"$rows"
     if [ ${#slugs_arr[@]} -eq 0 ]; then
         notify_fail "No themes found" "Expected palettes in $THEMES/*.env"
         return 1
     fi
     # -format i returns the row index, so labels never need parsing back.
     # Esc / click-away exits non-zero with no output: that is "cancel".
-    idx=$(printf '%s\n' "${labels[@]}" \
-        | rofi -dmenu -i -p "Theme" -format i -selected-row "$sel" \
-               -no-custom -theme-str 'window {width: 24em;}') || return 0
+    idx=$(printf '%s' "$input" | menu_rows \
+        | rofi -dmenu -show-icons -matching fuzzy -i -p "Theme" -format i -selected-row 0 \
+               -no-custom -theme-str 'window {width: 28em;} listview {lines: 8;} element-icon {size: 3em;} element-text {vertical-align: 0.5;}') || return 0
     [ -n "$idx" ] || return 0
     apply_theme "${slugs_arr[$idx]}" "$reload"
 }
