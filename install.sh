@@ -365,6 +365,12 @@ deploy_configs() {
         [ -f "$repo/wallpapers/day.$ext" ]   && cp "$repo/wallpapers/day.$ext" "$cfg/rice/wallpapers/"
     done
     [ -n "$found_night" ] || warn "wallpapers/night.jpg not in repo — see wallpapers/README.md"
+    # Per-theme wallpapers (themes/wallpapers/CREDITS.md) go in the same
+    # folder Settings -> Wallpaper lists. Copied, never applied: choosing one
+    # is still your call.
+    for w in "$repo"/themes/wallpapers/*.jpg "$repo"/themes/wallpapers/*.png; do
+        [ -f "$w" ] && cp "$w" "$cfg/rice/wallpapers/"
+    done
 
     # swaylock reads a plain file; point it through the active-theme symlink
     mkdir -p "$cfg/swaylock"
