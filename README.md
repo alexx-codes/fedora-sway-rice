@@ -104,11 +104,26 @@ click one and it is saved straight into the right folder.
     transparent background (about 6 s each). Click the pill to turn it off for a session. Needs a one-time
     `scripts/setup-cutout.sh` (a private venv + the anime model, about 800 MB, in
     `~/.local/share/rice/rembg`; delete that folder to undo). Until it is set up the pill is greyed out.
+- **Google (both tabs):** results from Google Images (safe search on) through Google's official
+  Programmable Search API, which needs your own key — Google blocks scripts that scrape its pages. One-time
+  setup: create an API key (Google Cloud console → Credentials) and a Programmable Search Engine with
+  *Image search* on and *Search the entire web* on (programmablesearchengine.google.com; copy its
+  Search engine ID), then:
+  ```
+  install -m600 /dev/null ~/.config/rice/google.env
+  printf 'GOOGLE_API_KEY=your-key\nGOOGLE_CX=your-engine-id\n' > ~/.config/rice/google.env
+  ```
+  Restart the tool. The free tier is 100 searches a day (10 results each, up to 100 per query), and Google
+  has said the API is closed to new customers, so a new key may not be available. The key stays on your
+  machine: the page only ever gets result ids, and errors are scrubbed. Results live on arbitrary
+  websites, so the download is locked down — plain https on port 443 only, public addresses only (checked on
+  the connection actually made, and on every redirect), 40 MB cap, and the file must really be a PNG, JPEG
+  or WebP (sniffed, not trusted from the URL).
 - **My images tab:** everything you added, with a Remove button (it goes to the Trash).
 
 It runs only while you have it open — Quit, Ctrl+C or 30 minutes idle stops it — and listens on
-127.0.0.1 behind a random token; it only ever downloads from wallhaven.cc, safebooru.org, konachan.net, yande.re,
-dotfiles.lol, i.redd.it and preview.redd.it, using IDs it looks up itself. Suggestive and gory tags are filtered out. Folders:
+127.0.0.1 behind a random token; it downloads from wallhaven.cc, safebooru.org, konachan.net, yande.re,
+dotfiles.lol, i.redd.it and preview.redd.it (plus Google results, under the limits above), using IDs it looks up itself. Suggestive and gory tags are filtered out. Folders:
 Wallpapers go to the folder Settings → Wallpaper lists (`~/sway_rice/wallpapers/` if it exists — the same rule as `rice_settings/backend.py`, or `$RICE_WALLPAPER_DIR`). Logos go to `~/.config/rice/themes/logos/more/` (what the Super+Ctrl+T menu reads) and are copied into this checkout's `themes/logos/more/`. Remove sends files to the Trash and refuses the wallpaper in use.
 
 **matugen is back, for surfaces only.** `scripts/theme-from-wallpaper.sh` derives

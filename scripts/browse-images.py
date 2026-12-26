@@ -36,7 +36,10 @@ Remove sends the file (and the logo's repo copy) to the Trash; the wallpaper cur
 Env overrides: RICE_DIR, RICE_WALLPAPER_DIR, RICE_REPO (repo checkout; empty = no repo copy),
 RICE_BROWSE_TRASH=move to move instead of gio trash (tests).
 """
+import hashlib
+import http.client
 import http.server
+import ipaddress
 import json
 import os
 import re
@@ -103,10 +106,10 @@ SAFEBOORU_EXCLUDE = ["breasts", "large_breasts", "huge_breasts", "cleavage", "un
                      "wet", "wet_clothes", "crop_top", "no_bra", "topless", "bottomless", "breast_press"]
 
 ALLOWED_HOSTS = ("wallhaven.cc", "safebooru.org", "dotfiles.lol", "i.redd.it", "preview.redd.it",
-                 "konachan.net", "yande.re")
+                 "konachan.net", "yande.re", "www.googleapis.com")
 BOORU_SITES = {"konachan": "konachan.net", "yandere": "yande.re"}   # Moebooru boorus (safe rating only)
 
-STATE = {"token": "", "last": time.time(), "server": None, "tag": "", "cands": [], "index": None, "index_at": 0.0}
+STATE = {"google_urls": {}, "token": "", "last": time.time(), "server": None, "tag": "", "cands": [], "index": None, "index_at": 0.0}
 
 
 # --------------------------------------------------------------- sources
@@ -309,6 +312,118 @@ def unixporn_search(q: str, page: int) -> list:
              "page": "https://dotfiles.lol/rices/" + r["id"]} for r in rows[start:start + 40]]
 
 
+# ---- Google Images (official Programmable Search API; needs the user's own key)
+def google_cfg():
+    """(api key, search engine id) from $GOOGLE_API_KEY/$GOOGLE_CX or ~/.config/rice/google.env."""
+    vals = {}
+    f = RICE / "google.env"
+    try:
+        for line in f.read_text().splitlines():
+            k, sep, v = line.partition("=")
+            if sep and not line.lstrip().startswith("#"):
+                vals[k.strip()] = v.strip().strip("\"'")
+    except OSError:
+        pass
+    return (os.environ.get("GOOGLE_API_KEY") or vals.get("GOOGLE_API_KEY", ""),
+            os.environ.get("GOOGLE_CX") or vals.get("GOOGLE_CX", ""))
+
+
+NOT_SET = ("Google search is not set up. Put GOOGLE_API_KEY and GOOGLE_CX in ~/.config/rice/google.env "
+           "(see the README, Google section), then restart this tool.")
+
+
+def google_search(q: str, kind: str, page: int) -> list:
+    key, cx = google_cfg()
+    if not (key and cx):
+        raise ValueError(NOT_SET)
+    start = (page - 1) * 10 + 1
+    if start > 91:      # the API stops at 100 results
+        return []
+    qs = urllib.parse.urlencode({"key": key, "cx": cx, "q": q, "searchType": "image", "num": "10",
+                                 "start": str(start), "safe": "active",
+                                 "imgSize": "xlarge" if kind == "wall" else "large"})
+    try:
+        raw = http_get("https://www.googleapis.com/customsearch/v1?" + qs, 2_000_000)
+    except urllib.error.HTTPError as e:      # Google explains quota/permission problems in the body
+        try:
+            msg = json.loads(e.read(20000))["error"]["message"]
+        except (ValueError, KeyError, TypeError, OSError):
+            msg = f"HTTP {e.code}"
+        raise ValueError("Google said: " + str(msg).replace(key, "***")[:180]) from None
+    out = []
+    for it in json.loads(raw).get("items", []):
+        link, im = str(it.get("link", "")), it.get("image") or {}
+        thumb, ctx = str(im.get("thumbnailLink", "")), str(im.get("contextLink", ""))
+        if not (link.startswith("https://") and thumb.startswith("https://")):
+            continue
+        gid = hashlib.sha1(link.encode()).hexdigest()[:12]
+        if len(STATE["google_urls"]) > 800:
+            STATE["google_urls"].clear()
+        STATE["google_urls"][gid] = link          # the page only ever sees the id
+        out.append({"source": "google", "id": gid, "thumb": thumb,
+                    "res": f"{im.get('width', '?')}x{im.get('height', '?')}",
+                    "title": str(it.get("title", ""))[:120],
+                    "page": ctx if ctx.startswith(("https://", "http://")) else "https://www.google.com/"})
+    return out
+
+
+class _PublicHTTPS(http.client.HTTPSConnection):
+    """Refuses to talk to a private/loopback/link-local address: checked on the address actually
+    connected to, so a DNS answer that changes between lookup and connect gains nothing."""
+    def connect(self):
+        super().connect()
+        ip = self.sock.getpeername()[0]
+        if not ipaddress.ip_address(ip.split("%")[0]).is_global:
+            self.sock.close()
+            raise ValueError("refusing to fetch from a private address")
+
+
+def fetch_public(url: str, limit: int = MAX_BYTES) -> bytes:
+    """Download from an arbitrary website (Google results). https only, port 443, public addresses
+    only (also across redirects), size capped. The caller sniffs the content."""
+    for _ in range(4):
+        u = urllib.parse.urlparse(url)
+        if u.scheme != "https" or not u.hostname or u.port not in (None, 443) or u.username:
+            raise ValueError("only plain https image links are fetched")
+        conn = _PublicHTTPS(u.hostname, timeout=30)
+        try:
+            conn.request("GET", (u.path or "/") + (f"?{u.query}" if u.query else ""),
+                         headers={"User-Agent": UA, "Accept": "image/*"})
+            r = conn.getresponse()
+            if r.status in (301, 302, 303, 307, 308) and r.getheader("Location"):
+                url = urllib.parse.urljoin(url, r.getheader("Location"))
+                continue
+            if r.status != 200:
+                raise ValueError(f"that site answered HTTP {r.status}")
+            data = r.read(limit + 1)
+        finally:
+            conn.close()
+        if len(data) > limit:
+            raise ValueError("file too large")
+        return data
+    raise ValueError("too many redirects")
+
+
+def sniff_ext(data: bytes) -> str:
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return ".png"
+    if data[:3] == b"\xff\xd8\xff":
+        return ".jpg"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return ".webp"
+    raise ValueError("that link is not a PNG, JPEG or WebP image")
+
+
+def google_fetch(gid: str):
+    if not re.fullmatch(r"[0-9a-f]{12}", gid):
+        raise ValueError("bad id")
+    url = STATE["google_urls"].get(gid)
+    if not url:
+        raise ValueError("that result has expired: search again")
+    data = fetch_public(url)
+    return data, sniff_ext(data)
+
+
 def resolve_full_url(source: str, pid: str) -> str:
     """Look the image URL up ourselves from the ID. Never trust a URL from the page."""
     if source == "wallhaven":
@@ -405,11 +520,14 @@ def _saved(dest: Path, repo_dir, note: str = "") -> dict:
 
 def add_image(source: str, pid: str, kind: str, label: str, cutout: "bool | None" = None) -> dict:
     """cutout: True = require background removal, False = never, None = automatic (on when rembg is set up)."""
-    url = resolve_full_url(source, pid)
-    data = http_get(url)
-    ext = Path(urllib.parse.urlparse(url).path).suffix.lower()
-    if ext not in IMG_EXT:
-        raise ValueError("unexpected file type")
+    if source == "google":
+        data, ext = google_fetch(pid)
+    else:
+        url = resolve_full_url(source, pid)
+        data = http_get(url)
+        ext = Path(urllib.parse.urlparse(url).path).suffix.lower()
+        if ext not in IMG_EXT:
+            raise ValueError("unexpected file type")
     if kind == "wall":
         WALL_DIR.mkdir(parents=True, exist_ok=True)
         dest = WALL_DIR / f"{source}-{pid.removeprefix('reddit-')}{ext}"
@@ -431,7 +549,7 @@ def add_image(source: str, pid: str, kind: str, label: str, cutout: "bool | None
         raise ValueError("background removal is not set up: run scripts/setup-cutout.sh once")
     LOGO_DIR.mkdir(parents=True, exist_ok=True)
     # ids from different sites can match, so only Safebooru keeps the bare id (older files)
-    key = pid if source == "safebooru" else f"{source[0]}{pid}"
+    key = pid if source == "safebooru" else f"{source[0]}{pid}"   # g<12 hex> for Google
     base = f"{safe_name(label)}-{key}"
     if any((LOGO_DIR / f"{base}{e}").exists() for e in (".png", ".jpg")):
         return _saved(next(LOGO_DIR / f"{base}{e}" for e in (".png", ".jpg") if (LOGO_DIR / f"{base}{e}").exists()),
@@ -567,10 +685,10 @@ const $=s=>document.querySelector(s),esc=x=>String(x).replace(/[&<>"]/g,c=>({'&'
 function toast(t,k){const e=$('#toast');e.textContent=t;e.className='show '+(k||'');clearTimeout(tt);tt=setTimeout(()=>e.className='',k==='bad'?7000:4500)}
 async function api(path,body){const r=await fetch(path,{method:'POST',headers:{'X-Token':T,'Content-Type':'application/json'},body:JSON.stringify(body||{})});
  const j=await r.json().catch(()=>({ok:false,error:'bad response'}));if(!r.ok||j.ok===false)throw new Error(j.error||r.status);return j}
-const SRC={wall:[['wallhaven','Wallhaven'],['unixporn','r/unixporn'],['konachan','Konachan'],['yandere','yande.re']],
- logo:[['safebooru','Safebooru'],['yandere','yande.re'],['wallhaven','Wallhaven']]};
-const SH={wallhaven:'Wallhaven, safe-for-work only',unixporn:'whole-desktop screenshots from r/unixporn via dotfiles.lol — the ↗ on a card opens its page with the dotfiles repo',konachan:'Konachan (safe rating): wallpaper-grade anime art, searched by tag (landscape, city, night…) or character',yandere:'yande.re (safe rating): high-quality scans',safebooru:'Safebooru: the biggest catalogue, best for characters'};
-const THEMEQ={wallhaven:[['Nord','nord'],['Nord · snow','nord snow'],['Gruvbox','gruvbox'],['Rosé Pine','rose pine'],['Tokyo Night','tokyo night'],['Minimal dark','minimal dark'],['Black & white','monochrome'],['Cyberpunk city','cyberpunk city']],
+const SRC={wall:[['wallhaven','Wallhaven'],['unixporn','r/unixporn'],['konachan','Konachan'],['yandere','yande.re'],['google','Google']],
+ logo:[['safebooru','Safebooru'],['yandere','yande.re'],['wallhaven','Wallhaven'],['google','Google']]};
+const SH={wallhaven:'Wallhaven, safe-for-work only',unixporn:'whole-desktop screenshots from r/unixporn via dotfiles.lol — the ↗ on a card opens its page with the dotfiles repo',konachan:'Konachan (safe rating): wallpaper-grade anime art, searched by tag (landscape, city, night…) or character',yandere:'yande.re (safe rating): high-quality scans',safebooru:'Safebooru: the biggest catalogue, best for characters',google:'Google Images (safe search): results come from any website, so check what you add'};
+const THEMEQ={google:[['Nord wallpaper','nord wallpaper 4k'],['Gruvbox','gruvbox wallpaper'],['Rosé Pine','rose pine wallpaper'],['Tokyo Night','tokyo night wallpaper'],['minimal dark','minimal dark wallpaper']],wallhaven:[['Nord','nord'],['Nord · snow','nord snow'],['Gruvbox','gruvbox'],['Rosé Pine','rose pine'],['Tokyo Night','tokyo night'],['Minimal dark','minimal dark'],['Black & white','monochrome'],['Cyberpunk city','cyberpunk city']],
  unixporn:[['sway','sway'],['hyprland','hyprland'],['Nord','nord'],['Gruvbox','gruvbox'],['Rosé Pine','rose pine'],['Tokyo Night','tokyo night'],['Catppuccin','catppuccin'],['minimal','minimal'],['black & white','monochrome']],
  konachan:[['landscape','landscape'],['city','city'],['night','night'],['sunset','sunset'],['sky','sky'],['forest','forest'],['snow','snow']],yandere:[['landscape','landscape'],['scenic','scenic'],['night','night'],['sky','sky'],['snow','snow']]};
 const LOGOQ=[['Aizen','aizen'],['Ulquiorra','ulquiorra'],['Grimmjow','grimmjow'],['Rukia','rukia'],['Orihime','orihime'],['Ichigo','ichigo'],['Zero Two','zero two'],['Mai Sakurajima','mai sakurajima']];
@@ -645,7 +763,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy",
-                         "default-src 'self'; img-src 'self' https://*.wallhaven.cc https://safebooru.org https://i.redd.it https://preview.redd.it https://konachan.net https://*.yande.re data:; "
+                         "default-src 'self'; img-src 'self' https://*.wallhaven.cc https://safebooru.org https://i.redd.it https://preview.redd.it https://konachan.net https://*.yande.re https://*.gstatic.com data:; "
                          "style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'")
         self.end_headers()
         self.wfile.write(body)
@@ -685,6 +803,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 page = max(1, min(page, 50))
                 if kind == "wall" and src == "unixporn":
                     items = unixporn_search(q, page)
+                elif src == "google" and kind in ("wall", "logo"):
+                    items = google_search(q, kind, page)
                 elif src in BOORU_SITES and kind in ("wall", "logo"):
                     items = moebooru_search(src, q, kind, page)
                 elif kind == "wall":
@@ -704,7 +824,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                                  str(body.get("kind")), str(body.get("label", "")),
                                                  body.get("cutout") if isinstance(body.get("cutout"), bool) else None))
             if path == "/api/info":
-                return self._json(200, {"ok": True, "cutout": bool(rembg_bin()), "magick": bool(have_magick())})
+                return self._json(200, {"ok": True, "cutout": bool(rembg_bin()), "magick": bool(have_magick()),
+                                        "google": all(google_cfg())})
             if path == "/api/mine":
                 return self._json(200, mine())
             if path == "/api/remove":
