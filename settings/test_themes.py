@@ -61,6 +61,9 @@ class TestSwitcher(unittest.TestCase):
         for d in ("waybar", "swaync", "swaylock", "rofi", "qt6ct", "kitty"):
             (self.cfg / d).mkdir(parents=True)
         (self.cfg / "kitty/current-theme.conf").write_text("## my original theme\n")
+        (self.cfg / "fastfetch/images").mkdir(parents=True)
+        self.ff = self.cfg / "fastfetch/config.jsonc"
+        self.ff.write_text('{"logo": {\n  "source": "~/.config/fastfetch/images/img4.png",\n  "type": "kitty-direct"\n}}\n')
         self.env = dict(os.environ, RICE_DIR=str(self.rice),
                         XDG_CONFIG_HOME=str(self.cfg), PATH=os.environ["PATH"])
 
@@ -98,6 +101,35 @@ class TestSwitcher(unittest.TestCase):
         # the user's own file was saved on the first switch and never re-saved
         self.assertEqual((self.cfg / "kitty/current-theme.conf.pre-switcher").read_text(),
                          "## my original theme\n")
+
+    def test_every_theme_has_a_logo_credit(self):
+        credits = (REPO / "themes/logos/CREDITS.md").read_text()
+        for p in THEMES:
+            with self.subTest(theme=p.stem):
+                self.assertTrue((REPO / "themes/logos" / f"{p.stem}.jpg").is_file())
+                self.assertIn(f"`{p.stem}.jpg`", credits)
+
+    @unittest.skipUnless(shutil.which("magick") or shutil.which("convert"), "ImageMagick needed")
+    def test_logo_follows_the_theme_as_png_and_config_is_backed_up_once(self):
+        # fastfetch's kitty-direct declares the file as PNG, so a raw jpg shows
+        # blank: the switcher must hand it a real PNG.
+        self.run_sw("--no-reload", "nord")
+        logo = self.cfg / "fastfetch/images/theme-logo.png"
+        self.assertTrue(logo.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertIn(str(logo), self.ff.read_text())
+        self.assertNotIn("theme-logo.jpg", self.ff.read_text())
+        first = logo.read_bytes()
+        self.run_sw("--no-reload", "gruvbox")
+        self.assertNotEqual(logo.read_bytes(), first)
+        self.assertIn("img4.png", (self.cfg / "fastfetch/config.jsonc.pre-switcher").read_text())
+        self.assertFalse(list((self.cfg / "fastfetch/images").glob("*.tmp.*")))
+
+    def test_theme_without_a_logo_leaves_fastfetch_alone(self):
+        (self.rice / "themes/logos/nord.jpg").unlink()
+        before = self.ff.read_text()
+        self.run_sw("--no-reload", "nord")
+        self.assertEqual(self.ff.read_text(), before)
+        self.assertFalse((self.cfg / "fastfetch/images/theme-logo.png").exists())
 
     def test_switch_and_back_restores_ashfall_exactly(self):
         before = self.colors()

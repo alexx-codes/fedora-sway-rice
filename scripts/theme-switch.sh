@@ -115,6 +115,30 @@ apply_theme() { # apply_theme <slug> <reload: 1|0>
         cp "$RICE/theme/kitty.conf" "$CFG/kitty/current-theme.conf" 2>/dev/null || true
     fi
 
+    # Terminal logo: the anime girl fastfetch prints when a terminal opens.
+    # themes/logos/<slug>.jpg is that theme's image; no file, no change.
+    # fastfetch's kitty-direct hands kitty the FILE PATH and declares it PNG,
+    # so a JPG shows up as blank space. The jpg stays the source of truth in
+    # the repo and is converted to PNG here (ImageMagick). The fastfetch config
+    # is pointed at that one fixed path ONCE (original saved as
+    # config.jsonc.pre-switcher; your old image is never touched). Only
+    # terminals opened after the switch show the new logo.
+    local logo="$RICE/themes/logos/$slug.jpg" ffdir="$CFG/fastfetch" im=""
+    command -v magick >/dev/null 2>&1 && im=magick
+    [ -z "$im" ] && command -v convert >/dev/null 2>&1 && im=convert
+    if [ -f "$logo" ] && [ -f "$ffdir/config.jsonc" ] && [ -n "$im" ]; then
+        mkdir -p "$ffdir/images"
+        if "$im" "$logo" -strip "PNG24:$ffdir/images/theme-logo.tmp.$$.png" 2>/dev/null; then
+            mv -f "$ffdir/images/theme-logo.tmp.$$.png" "$ffdir/images/theme-logo.png"
+            if ! grep -q 'images/theme-logo.png' "$ffdir/config.jsonc"; then
+                [ -e "$ffdir/config.jsonc.pre-switcher" ] || cp "$ffdir/config.jsonc" "$ffdir/config.jsonc.pre-switcher" 2>/dev/null || true
+                sed -i -E "s|(\"source\"[[:space:]]*:[[:space:]]*\")[^\"]*(\")|\1$ffdir/images/theme-logo.png\2|" "$ffdir/config.jsonc" 2>/dev/null || true
+            fi
+        else
+            rm -f "$ffdir/images/theme-logo.tmp.$$.png"
+        fi
+    fi
+
     local icons gtk scheme
     icons=$(env_get "$src" ICON_THEME)
     if [ -n "$icons" ] && [ -f "$CFG/qt6ct/qt6ct.conf" ]; then
