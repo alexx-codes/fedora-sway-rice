@@ -162,6 +162,11 @@ apply_theme() { # apply_theme <slug> <reload: 1|0>
     # --- 1. dry run through the contrast gate -----------------------------
     scratch=$(mktemp -d) || { notify_fail "Theme not applied" "mktemp failed"; return 1; }
     err=$("$RICE/scripts/theme-gen.py" --palette "$src" --out "$scratch" 2>&1); rc=$?
+    # Only hand swaylock a config the generator really produced this time: a
+    # setup that stopped generating swaylock.conf must not get a stale one
+    # from an earlier deploy copied over its lock screen on every switch.
+    local gen_swaylock=0
+    [ -f "$scratch/swaylock.conf" ] && gen_swaylock=1
     rm -rf "$scratch"
     if [ $rc -ne 0 ]; then
         notify_fail "Theme '$name' rejected — nothing changed" "${err##*$'\n'}"
@@ -187,7 +192,9 @@ apply_theme() { # apply_theme <slug> <reload: 1|0>
     # alone changes nothing on screen.
     cp "$RICE/theme/colors.css"   "$CFG/waybar/theme.css"   2>/dev/null || true
     cp "$RICE/theme/colors.css"   "$CFG/swaync/theme.css"   2>/dev/null || true
-    cp "$RICE/theme/swaylock.conf" "$CFG/swaylock/config"   2>/dev/null || true
+    if [ "$gen_swaylock" = 1 ]; then
+        cp "$RICE/theme/swaylock.conf" "$CFG/swaylock/config" 2>/dev/null || true
+    fi
     cp "$RICE/theme/rofi.rasi"    "$CFG/rofi/config.rasi"   2>/dev/null || true
 
     # kitty: this rice's kitty.conf includes theme/kitty.conf directly, but a

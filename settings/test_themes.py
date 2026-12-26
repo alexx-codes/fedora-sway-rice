@@ -174,6 +174,23 @@ class TestSwitcher(SwitcherBase):
         self.assertEqual(self.run_sw("--logo", "more/mine-1").returncode, 0)
         self.assertTrue((self.cfg / "fastfetch/images/theme-logo.png").read_bytes().startswith(b"\x89PNG"))
 
+    def test_stale_swaylock_conf_is_not_copied_when_the_generator_no_longer_makes_one(self):
+        gen = self.rice / "scripts/theme-gen.py"
+        gen.write_text("\n".join(l for l in gen.read_text().splitlines()
+                                 if '"swaylock.conf": gen_swaylock' not in l) + "\n")
+        (self.rice / "theme").mkdir(exist_ok=True)
+        (self.rice / "theme/swaylock.conf").write_text("# stale, from an earlier deploy\n")
+        mine = self.cfg / "swaylock/config"
+        mine.write_text("# my own lock screen config\n")
+        self.assertEqual(self.run_sw("--no-reload", "nord").returncode, 0)
+        self.assertEqual(mine.read_text(), "# my own lock screen config\n")
+
+    def test_swaylock_conf_is_still_distributed_when_the_generator_makes_one(self):
+        mine = self.cfg / "swaylock/config"
+        mine.write_text("# old\n")
+        self.run_sw("--no-reload", "nord")
+        self.assertIn("GENERATED", mine.read_text())
+
     def test_original_theme_restores_your_kitty_file_and_logo_exactly(self):
         original = (REPO / "themes/kitty/original.conf").read_text()
         kitty = self.cfg / "kitty/current-theme.conf"
