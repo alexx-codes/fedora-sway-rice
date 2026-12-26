@@ -78,7 +78,7 @@ The switcher changes colors only — wallpaper is untouched.
 
 Each theme also has its own terminal anime logo (`themes/logos/<theme>.jpg`, shown by
 fastfetch when a terminal opens) that swaps in when you switch. `$mod+Ctrl+t` opens a second
-menu of every logo — the six defaults plus 15 extras in `themes/logos/more/` — if you want a
+menu of every logo — the six defaults plus extras in `themes/logos/more/` (Bleach: Aizen, Grimmjow, Ulquiorra, Rukia, Orihime, Rangiku, plus Bunny Girl Senpai and More Than a Married Couple) — if you want a
 different one for now. Switching themes puts that theme's own logo back. Wallpapers for each
 theme are listed in `themes/wallpapers/` (`CREDITS.md`, `MORE.md`); they are installed to the
 folder Settings → Wallpaper lists, never applied automatically.

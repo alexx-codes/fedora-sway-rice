@@ -90,9 +90,11 @@ set_logo() {
 # default) or more/<name> (the extras in themes/logos/more/).
 logo_series() {
     case "$1" in
-        bleach) echo "Bleach" ;; franxx) echo "Darling in the FranXX" ;;
+        bleach) echo "Bleach" ;; aizen) echo "Bleach · Aizen" ;; grimmjow) echo "Bleach · Grimmjow" ;;
+        ulquiorra) echo "Bleach · Ulquiorra" ;; rukia) echo "Bleach · Rukia" ;;
+        orihime) echo "Bleach · Orihime" ;; rangiku) echo "Bleach · Rangiku" ;;
         bunnygirl) echo "Bunny Girl Senpai" ;; married) echo "More Than a Married Couple" ;;
-        jjk) echo "Jujutsu Kaisen" ;; *) echo "$1" ;;
+        *) echo "$1" ;;
     esac
 }
 list_logos() {
