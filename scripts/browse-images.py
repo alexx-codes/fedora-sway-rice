@@ -9,8 +9,7 @@ hit Ctrl+C, or leave it idle for 30 minutes. No daemon, no systemd unit.
 
   Wallpapers tab -> Wallhaven (safe-for-work only), or r/unixporn through dotfiles.lol
                     (searchable by title, window manager, colorscheme, tools; best-scored
-                    first). Click one and it is saved to ~/.config/rice/wallpapers/ (the
-                    folder Settings -> Wallpaper lists). r/unixporn posts are screenshots of
+                    first). Click one and it is saved to your wallpaper folder (below). r/unixporn posts are screenshots of
                     whole desktops: use the "page" link to find the dotfiles with the wallpaper.
                     Reddit itself refuses scripts (HTTP 403), so it is not queried directly.
   Logos tab      -> Wallhaven + Safebooru. Click one and it is resized to 849 px
@@ -26,11 +25,15 @@ Host header is checked, and the server only ever downloads from ALLOWED_HOSTS
 up itself, never a URL sent by the page.
 Safebooru results are filtered against a list of suggestive/gory tags (SAFEBOORU_EXCLUDE).
 
-Where clicks land: the live rice folder (so Settings and the logo menu see it at once) AND a
-copy in your repo checkout, ~/sway_rice/fedora-sway-rice/wallpapers/ for wallpapers and
-.../themes/logos/more/ for logos. Remove takes both copies away (to the Trash).
+Where clicks land:
+  wallpapers -> the folder Settings -> Wallpaper lists. Same rule as rice_settings/backend.py:
+                $RICE_WALLPAPER_DIR, else ~/sway_rice/wallpapers, else ~/Pictures/wallpapers,
+                else ~/.config/rice/wallpapers.
+  logos      -> ~/.config/rice/themes/logos/more (what the Super+Ctrl+T menu reads), plus a copy in
+                your repo checkout, ~/sway_rice/fedora-sway-rice/themes/logos/more.
+Remove sends the file (and the logo's repo copy) to the Trash; the wallpaper currently in use is refused.
 
-Env overrides: RICE_DIR (live folder), RICE_REPO (repo checkout; empty = no repo copy),
+Env overrides: RICE_DIR, RICE_WALLPAPER_DIR, RICE_REPO (repo checkout; empty = no repo copy),
 RICE_BROWSE_TRASH=move to move instead of gio trash (tests).
 """
 import http.server
@@ -51,8 +54,23 @@ import webbrowser
 from pathlib import Path
 
 RICE = Path(os.environ.get("RICE_DIR", Path.home() / ".config/rice"))
-WALL_DIR = RICE / "wallpapers"
 LOGO_DIR = RICE / "themes/logos/more"
+
+
+def wallpaper_dir(home=None) -> Path:
+    """Same rule as the Settings app (rice_settings/backend.py wallpaper_dir), so a click lands
+    in the folder its Wallpaper picker lists."""
+    env = os.environ.get("RICE_WALLPAPER_DIR")
+    if env:
+        return Path(env).expanduser()
+    home = Path(home) if home else Path.home()
+    for d in (home / "sway_rice" / "wallpapers", home / "Pictures" / "wallpapers"):
+        if d.is_dir():
+            return d
+    return RICE / "wallpapers"
+
+
+WALL_DIR = wallpaper_dir()
 
 
 def _find_repo():
@@ -66,7 +84,7 @@ def _find_repo():
 
 
 REPO = _find_repo()
-REPO_WALL = REPO / "wallpapers" if REPO else None
+REPO_WALL = None  # wallpapers live in the folder Settings reads; only logos get a repo copy
 REPO_LOGO = REPO / "themes/logos/more" if REPO else None
 IMG_EXT = {".jpg", ".jpeg", ".png", ".webp"}
 UA = "rice-image-browser/1.0"
@@ -377,8 +395,8 @@ def remove_image(kind: str, name: str) -> dict:
     if not p.is_file() or p.is_symlink():
         raise ValueError("no such file")
     # the wallpaper currently in use must not be pulled out from under swaylock/the daemon
-    cur = WALL_DIR / "current"
-    for link in (cur, WALL_DIR / "current-lock"):
+    for link in {RICE / "wallpapers/current", RICE / "wallpapers/current-lock",
+                 WALL_DIR / "current", WALL_DIR / "current-lock"}:
         if link.is_symlink() and os.path.realpath(link) == str(p.resolve()):
             raise ValueError("that is the wallpaper in use right now; pick another one first")
     note = _trash(p)

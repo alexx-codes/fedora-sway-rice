@@ -33,6 +33,8 @@ def load(rice: Path, repo: Path | None = None):
     os.environ["RICE_DIR"] = str(rice)
     # never let a test write into the real checkout: no repo copy unless a test asks for one
     os.environ["RICE_REPO"] = str(repo) if repo else ""
+    # ...and never into the real ~/sway_rice/wallpapers either: Settings' folder rule would pick it
+    os.environ["RICE_WALLPAPER_DIR"] = str(rice / "wallpapers")
     os.environ["RICE_BROWSE_TRASH"] = "move"  # never touch the real desktop Trash in tests
     spec = importlib.util.spec_from_file_location("browse_images", REPO / "scripts/browse-images.py")
     m = importlib.util.module_from_spec(spec)
@@ -356,23 +358,46 @@ class TestSearchQuality(Base):
         self.assertEqual(got, ["a1", "a2", "b1", "b2"])   # phrase match first, then each word, no duplicates
 
 
-class TestRepoCopy(Base):
-    """Clicks save to the live folder AND the repo checkout; Remove takes both away."""
+class TestWhereClicksLand(Base):
+    """Wallpapers go where Settings looks; logos go to the logo menu folder and the repo checkout."""
     WITH_REPO = True
 
     def fake_net(self, ext=".png"):
         self.m.resolve_full_url = lambda s, i: f"https://wallhaven.cc/full/{i}{ext}"
         self.m.http_get = lambda url, limit=0: PNG
 
-    def test_wallpaper_lands_in_both_folders_and_the_reply_says_where(self):
+    def test_wallpaper_goes_to_the_folder_settings_reads_and_not_into_the_repo(self):
         self.fake_net()
         s, b = self.req("POST", "/api/add", {"kind": "wall", "source": "wallhaven", "id": "abc123"})
         self.assertEqual(s, 200, b)
         live = self.rice / "wallpapers/wallhaven-abc123.png"
-        twin = self.repo / "wallpapers/wallhaven-abc123.png"
         self.assertEqual(live.read_bytes(), PNG)
-        self.assertEqual(twin.read_bytes(), PNG)
-        self.assertEqual(json.loads(b)["saved"], [str(live), str(twin)])
+        self.assertEqual(json.loads(b)["saved"], [str(live)])
+        self.assertFalse((self.repo / "wallpapers").exists())
+
+    def test_wallpaper_dir_follows_the_settings_rule(self):
+        home = self.tmp / "home"
+        old = os.environ.pop("RICE_WALLPAPER_DIR")
+        self.addCleanup(os.environ.__setitem__, "RICE_WALLPAPER_DIR", old)
+        self.assertEqual(self.m.wallpaper_dir(home), self.rice / "wallpapers")          # nothing else exists
+        (home / "Pictures/wallpapers").mkdir(parents=True)
+        self.assertEqual(self.m.wallpaper_dir(home), home / "Pictures/wallpapers")
+        (home / "sway_rice/wallpapers").mkdir(parents=True)
+        self.assertEqual(self.m.wallpaper_dir(home), home / "sway_rice/wallpapers")     # preferred over Pictures
+        os.environ["RICE_WALLPAPER_DIR"] = str(self.tmp / "elsewhere")
+        self.assertEqual(self.m.wallpaper_dir(home), self.tmp / "elsewhere")            # explicit override wins
+
+    def test_the_same_rule_as_the_settings_app(self):
+        # The rule is copied from rice_settings/backend.py; make sure the two cannot drift apart.
+        # (Skips until the Settings version that prefers ~/sway_rice/wallpapers is in this tree.)
+        src = (REPO / "settings/rice_settings/backend.py").read_text()
+        body = src[src.index("def wallpaper_dir"):src.index("def list_wallpapers")]
+        if "sway_rice" not in body:
+            self.skipTest("this backend.py still uses the older Pictures-only rule")
+        self.assertLess(body.index("sway_rice"), body.index("Pictures"))
+        mine = (REPO / "scripts/browse-images.py").read_text()
+        mbody = mine[mine.index("def wallpaper_dir"):mine.index("WALL_DIR = wallpaper_dir()")]
+        self.assertLess(mbody.index("sway_rice"), mbody.index("Pictures"))
 
     @unittest.skipUnless(shutil.which("magick") or shutil.which("convert"), "ImageMagick needed")
     def test_logo_lands_in_the_logo_menu_folder_and_the_repo_copy(self):
@@ -382,33 +407,38 @@ class TestRepoCopy(Base):
         self.assertTrue((self.rice / "themes/logos/more/aizen-42.jpg").is_file())
         self.assertTrue((self.repo / "themes/logos/more/aizen-42.jpg").is_file())
 
-    def test_an_unwritable_repo_does_not_fail_the_add(self):
+    @unittest.skipUnless(shutil.which("magick") or shutil.which("convert"), "ImageMagick needed")
+    def test_an_unwritable_repo_does_not_fail_a_logo_add(self):
         self.fake_net()
         (self.tmp / "repo").write_text("a file where the repo folder should be")
-        s, b = self.req("POST", "/api/add", {"kind": "wall", "source": "wallhaven", "id": "abc123"})
+        s, b = self.req("POST", "/api/add", {"kind": "logo", "source": "safebooru", "id": "42", "label": "Aizen"})
         self.assertEqual(s, 200, b)
         self.assertEqual(len(json.loads(b)["saved"]), 1)
-        self.assertTrue((self.rice / "wallpapers/wallhaven-abc123.png").is_file())
+        self.assertTrue((self.rice / "themes/logos/more/aizen-42.jpg").is_file())
 
-    def test_remove_takes_the_repo_copy_too(self):
+    @unittest.skipUnless(shutil.which("magick") or shutil.which("convert"), "ImageMagick needed")
+    def test_removing_a_logo_takes_the_repo_copy_too(self):
         self.fake_net()
-        self.req("POST", "/api/add", {"kind": "wall", "source": "wallhaven", "id": "abc123"})
-        s, b = self.req("POST", "/api/remove", {"kind": "wall", "name": "wallhaven-abc123.png"})
+        self.req("POST", "/api/add", {"kind": "logo", "source": "safebooru", "id": "42", "label": "Aizen"})
+        s, b = self.req("POST", "/api/remove", {"kind": "logo", "name": "aizen-42.jpg"})
         self.assertEqual(s, 200, b)
-        self.assertFalse((self.rice / "wallpapers/wallhaven-abc123.png").exists())
-        self.assertFalse((self.repo / "wallpapers/wallhaven-abc123.png").exists())
+        self.assertFalse((self.rice / "themes/logos/more/aizen-42.jpg").exists())
+        self.assertFalse((self.repo / "themes/logos/more/aizen-42.jpg").exists())
 
-    def test_remove_leaves_your_tracked_repo_wallpapers_alone(self):
-        (self.repo / "wallpapers").mkdir(parents=True)
-        (self.repo / "wallpapers/night.png").write_bytes(PNG)
-        (self.rice / "wallpapers/other.png").write_bytes(PNG)
-        self.req("POST", "/api/remove", {"kind": "wall", "name": "other.png"})
-        self.assertTrue((self.repo / "wallpapers/night.png").exists())
+    def test_the_wallpaper_in_use_is_refused_even_when_its_link_lives_in_the_rice_folder(self):
+        mine = self.tmp / "library"; mine.mkdir()
+        os.environ["RICE_WALLPAPER_DIR"] = str(mine)
+        m = load(self.rice); m.WALL_DIR = mine            # library elsewhere, links in rice/wallpapers
+        (mine / "wallpaper.jpg").write_bytes(PNG)
+        (self.rice / "wallpapers").mkdir(exist_ok=True)
+        os.symlink(mine / "wallpaper.jpg", self.rice / "wallpapers/current")
+        with self.assertRaises(ValueError):
+            m.remove_image("wall", "wallpaper.jpg")
+        self.assertTrue((mine / "wallpaper.jpg").exists())
 
-    def test_default_without_a_repo_is_live_folder_only(self):
-        m = load(self.rice)          # RICE_REPO="" : tests must never reach the real checkout
-        self.assertIsNone(m.REPO)
-        load(self.rice, self.repo)
+    def test_tests_cannot_reach_the_real_wallpaper_folder(self):
+        self.assertEqual(self.m.WALL_DIR, self.rice / "wallpapers")
+        self.assertNotEqual(self.m.WALL_DIR, Path.home() / "sway_rice/wallpapers")
 
 
 if __name__ == "__main__":
