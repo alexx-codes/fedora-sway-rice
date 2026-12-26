@@ -31,10 +31,12 @@ check "build succeeds from repo seeds" test -s "$db"
 
 # --- data ----------------------------------------------------------------
 count=$(sqlite3 "$db" "SELECT COUNT(*) FROM entries;")
-check "docker has 5 entries" test "$(sqlite3 "$db" "SELECT COUNT(*) FROM entries WHERE tool='docker';")" = 5
+check "docker has 14 entries" test "$(sqlite3 "$db" "SELECT COUNT(*) FROM entries WHERE tool='docker';")" = 14
 check "linux has 37 entries" test "$(sqlite3 "$db" "SELECT COUNT(*) FROM entries WHERE tool='linux';")" = 37
 check "splunk has 15 entries" test "$(sqlite3 "$db" "SELECT COUNT(*) FROM entries WHERE tool='splunk';")" = 15
-check "total is 57 entries" test "$count" = 57
+check "sqlite has 7 entries" test "$(sqlite3 "$db" "SELECT COUNT(*) FROM entries WHERE tool='sqlite';")" = 7
+check "nmap has 27 entries" test "$(sqlite3 "$db" "SELECT COUNT(*) FROM entries WHERE tool='nmap';")" = 27
+check "total is 100 entries" test "$count" = 100
 check "every dd entry warns about the wrong disk" \
     bash -c 'sqlite3 "$1" "SELECT gotcha FROM entries WHERE command LIKE '\''sudo dd%'\'';" | grep -q "erases"' _ "$db"
 check "every wipefs -a entry carries a destructive gotcha" \
@@ -114,7 +116,7 @@ check "preview shows the verification SOURCE" bash -c 'printf "%s" "$1" | grep -
 list=$(CHEATSHEET_DB="$db" bash -c 'source <(sed "/^main \"\$@\"/d" "$1"); db="$CHEATSHEET_DB"; list_entries docker' _ "$open" 2>&1)
 # Entry rows have an id; heading rows have an empty id.
 lines=$(printf '%s\n' "$list" | awk -F'\t' '$1 != ""' | wc -l)
-check "list returns all 5 docker entries" test "$lines" = 5
+check "list returns all 14 docker entries" test "$lines" = 14
 first=$(printf '%s\n' "$list" | awk -F'\t' '$1 != "" {print $2; exit}')
 check "priority-1 entries carry the star marker" bash -c 'case "$1" in "* "*) exit 0;; *) exit 1;; esac' _ "$first"
 check "docker list starts with the Containers heading" \
