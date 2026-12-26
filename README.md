@@ -83,11 +83,23 @@ different one for now. Switching themes puts that theme's own logo back. Wallpap
 theme are listed in `themes/wallpapers/` (`CREDITS.md`, `MORE.md`); they are installed to the
 folder Settings → Wallpaper lists, never applied automatically.
 
-`$mod+Ctrl+b` runs `scripts/browse-images.py`: a page in your browser where you search Wallhaven
-(wallpapers, SFW only) or Wallhaven/Safebooru (anime art for terminal logos), click a picture and
-it is saved straight into the right folder. A "My images" tab lists everything you added with a
-Remove button (it goes to the Trash). It runs only while you have it open — Quit, Ctrl+C or 30
-minutes idle stops it — and listens on 127.0.0.1 behind a random token. Folders:
+`$mod+Ctrl+b` runs `scripts/browse-images.py`: a page in your browser where you search for pictures,
+click one and it is saved straight into the right folder.
+
+- **Wallpapers tab:** Wallhaven (SFW only; "nord forest" falls back to each word when the phrase finds
+  little) or **r/unixporn through dotfiles.lol** — about 4,100 rices searchable by title, window manager,
+  colorscheme and tools, best-scored first. Those are whole-desktop screenshots; the ↗ link opens the
+  dotfiles.lol page, which links the wallpaper and dotfiles repo. Reddit itself refuses scripts (403), so
+  it is never queried directly. One-click chips search each theme (Nord, Gruvbox, Rosé Pine, Tokyo Night…).
+- **Logos tab:** Safebooru (characters) or Wallhaven. Short names are resolved to Safebooru's tags
+  ("aizen" → `aizen_sousuke`, "zero two" → `zero_two_(darling_in_the_franxx)`, "mai sakurajima" →
+  `sakurajima_mai`) and the other candidate tags show as chips, so a wrong guess is one click to fix.
+  Saved resized to 849 px tall (no cut-out).
+- **My images tab:** everything you added, with a Remove button (it goes to the Trash).
+
+It runs only while you have it open — Quit, Ctrl+C or 30 minutes idle stops it — and listens on
+127.0.0.1 behind a random token; it only ever downloads from wallhaven.cc, safebooru.org, dotfiles.lol,
+i.redd.it and preview.redd.it, using IDs it looks up itself. Suggestive and gory tags are filtered out. Folders:
 `~/.config/rice/wallpapers/` (wallpapers) and `~/.config/rice/themes/logos/more/` (logos).
 
 **matugen is back, for surfaces only.** `scripts/theme-from-wallpaper.sh` derives

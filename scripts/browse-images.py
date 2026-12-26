@@ -7,8 +7,12 @@
 Manual only: nothing runs until you start it, and it stops when you press Quit,
 hit Ctrl+C, or leave it idle for 30 minutes. No daemon, no systemd unit.
 
-  Wallpapers tab -> Wallhaven (safe-for-work only). Click one and it is saved to
-                    ~/.config/rice/wallpapers/ (the folder Settings -> Wallpaper lists).
+  Wallpapers tab -> Wallhaven (safe-for-work only), or r/unixporn through dotfiles.lol
+                    (searchable by title, window manager, colorscheme, tools; best-scored
+                    first). Click one and it is saved to ~/.config/rice/wallpapers/ (the
+                    folder Settings -> Wallpaper lists). r/unixporn posts are screenshots of
+                    whole desktops: use the "page" link to find the dotfiles with the wallpaper.
+                    Reddit itself refuses scripts (HTTP 403), so it is not queried directly.
   Logos tab      -> Wallhaven + Safebooru. Click one and it is resized to 849 px
                     tall and saved to ~/.config/rice/themes/logos/more/, so it
                     appears in the Super+Ctrl+T logo menu.
@@ -17,8 +21,9 @@ hit Ctrl+C, or leave it idle for 30 minutes. No daemon, no systemd unit.
 
 Safety: the page is served on 127.0.0.1 only, every request needs a random token
 that only the page knows (other websites you have open cannot drive it), the
-Host header is checked, and the server only ever downloads from wallhaven.cc and
-safebooru.org using IDs it looks up itself, never a URL sent by the page.
+Host header is checked, and the server only ever downloads from ALLOWED_HOSTS
+(wallhaven.cc, safebooru.org, dotfiles.lol, i.redd.it, preview.redd.it) using IDs it looks
+up itself, never a URL sent by the page.
 Safebooru results are filtered against a list of suggestive/gory tags (SAFEBOORU_EXCLUDE).
 
 Env overrides (tests): RICE_DIR, RICE_BROWSE_TRASH=move to move instead of gio trash.
@@ -55,15 +60,19 @@ SAFEBOORU_EXCLUDE = ["breasts", "large_breasts", "huge_breasts", "cleavage", "un
                      "swimsuit", "bikini", "lingerie", "bunny_girl", "bunnysuit", "playboy_bunny",
                      "ass", "thighs", "sideboob", "underboob", "nude", "bare_shoulders",
                      "blood", "gore", "bdsm", "bondage", "see-through", "skindentation", "torn_clothes", "bikini_top",
-                     "leotard", "thong", "naked_shirt", "panty_peek", "pantyshot", "upskirt", "lactation", "groin"]
+                     "leotard", "thong", "naked_shirt", "panty_peek", "pantyshot", "upskirt", "lactation", "groin",
+                     "navel", "midriff", "covered_nipples", "cameltoe", "spread_legs", "shirt_lift", "skirt_lift",
+                     "wet", "wet_clothes", "crop_top", "no_bra", "topless", "bottomless", "breast_press"]
 
-STATE = {"token": "", "last": time.time(), "server": None, "tag": ""}
+ALLOWED_HOSTS = ("wallhaven.cc", "safebooru.org", "dotfiles.lol", "i.redd.it", "preview.redd.it")
+
+STATE = {"token": "", "last": time.time(), "server": None, "tag": "", "cands": [], "index": None, "index_at": 0.0}
 
 
 # --------------------------------------------------------------- sources
 def http_get(url: str, limit: int = MAX_BYTES) -> bytes:
     host = urllib.parse.urlparse(url).hostname or ""
-    if not any(host == d or host.endswith("." + d) for d in ("wallhaven.cc", "safebooru.org")):
+    if not any(host == d or host.endswith("." + d) for d in ALLOWED_HOSTS):
         raise ValueError(f"refusing to fetch from {host}")
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     with urllib.request.urlopen(req, timeout=40) as r:
@@ -73,7 +82,7 @@ def http_get(url: str, limit: int = MAX_BYTES) -> bytes:
     return data
 
 
-def wallhaven_search(q: str, kind: str, page: int) -> list:
+def _wallhaven_once(q: str, kind: str, page: int) -> list:
     # Wallhaven's SFW filter still lets in photos of people in swimwear and the like;
     # "women"/"model" are its photo tags (anime art is tagged "anime girls", so it is unaffected)
     q = " ".join([q.strip()] + ["-women", "-model", "-bikini", "-cleavage", "-lingerie", "-underwear"]).strip()
@@ -88,32 +97,67 @@ def wallhaven_search(q: str, kind: str, page: int) -> list:
              "res": r["resolution"], "page": "https://wallhaven.cc/w/" + r["id"]} for r in d.get("data", [])]
 
 
-def best_safebooru_tag(word: str) -> str:
+def wallhaven_search(q: str, kind: str, page: int) -> list:
+    """Wallhaven ANDs every word ("nord forest" -> only pictures tagged both, often 1).
+    When the full phrase finds little, also search each word alone and merge, phrase first."""
+    out = _wallhaven_once(q, kind, page)
+    words = [w for w in q.split() if not w.startswith(("-", "+"))]
+    if len(out) < 12 and len(words) > 1 and page == 1:
+        seen = {r["id"] for r in out}
+        for w in words:
+            for r in _wallhaven_once(w, kind, 1):
+                if r["id"] not in seen:
+                    seen.add(r["id"])
+                    out.append(r)
+    return out
+
+
+def safebooru_candidates(words) -> list:
     """Safebooru tags use full names (grimmjow_jaegerjaquez, kuchiki_rukia), so "grimmjow"
-    alone finds nothing. Ask its tag index for tags containing the word and take the busiest
-    character tag. Falls back to what was typed."""
-    try:
-        url = "https://safebooru.org/index.php?" + urllib.parse.urlencode(
-            {"page": "dapi", "s": "tag", "q": "index", "name_pattern": f"%{word}%", "limit": "60"})
-        xml = http_get(url, 300_000).decode("utf-8", "replace")
-    except (ValueError, urllib.error.URLError, OSError):
-        return word
-    best, key = word, (-1, -1)
-    for m in re.finditer(r'<tag [^>]*?type="(\d+)"[^>]*?count="(\d+)"[^>]*?name="([^"]+)"', xml):
-        ttype, c, name = int(m.group(1)), int(m.group(2)), m.group(3)
-        # whole-word match anywhere in the name (kuchiki_rukia, inoue_orihime), no
-        # numbered user tags (rukia0) or variants (name_(cosplay)); prefer "character" tags (type 4)
-        if word in name.split("_") and not re.search(r"\d$|\(", name) and (ttype == 4, c) > key:
-            best, key = name, (ttype == 4, c)
-    return best
+    alone finds nothing. Ask its tag index for tags containing the word (500 at most, or
+    aizen_sousuke falls off the list) and rank them: character or series tags before
+    others, then post count (an exact match counts five times, so "bleach" finds the series).
+    Several words ("mai sakurajima") match tags holding all of them in any order
+    (sakurajima_mai). Returns [(name, count), ...], busiest first."""
+    words = [words] if isinstance(words, str) else list(words)
+    # one LIKE pattern per word order: %zero%two% finds zero_two_(...), %two%zero% the reverse
+    patterns = ["%".join(words)] + (["%".join(reversed(words))] if len(words) > 1 else [])
+    rows, seen = [], set()
+    for pat in patterns:
+        try:
+            url = "https://safebooru.org/index.php?" + urllib.parse.urlencode(
+                {"page": "dapi", "s": "tag", "q": "index", "name_pattern": f"%{pat}%", "limit": "500"})
+            xml = http_get(url, 600_000).decode("utf-8", "replace")
+        except (ValueError, urllib.error.URLError, OSError):
+            continue
+        for m in re.finditer(r'<tag [^>]*?type="(\d+)"[^>]*?count="(\d+)"[^>]*?name="([^"]+)"', xml):
+            ttype, c, name = int(m.group(1)), int(m.group(2)), m.group(3)
+            # all words as whole tokens (kuchiki_rukia, inoue_orihime); no numbered user tags
+            # (rukia0), cosplay variants or empty tags. Tags like zero_two_(darling_in_the_franxx)
+            # stay: that is how Safebooru names characters that share a name.
+            if (name not in seen and all(w in re.split(r"[_()]+", name) for w in words)
+                    and not re.search(r"\d$|_\(cosplay\)$", name) and c > 0):
+                seen.add(name)
+                boost = 5 if name == "_".join(words) else 1  # exact match: a boost, not a win
+                rows.append((ttype in (3, 4), c * boost, c, name))
+    rows.sort(reverse=True)
+    return [(n, c) for _, _, c, n in rows[:10]]
+
+
+def best_safebooru_tag(words) -> str:
+    cands = safebooru_candidates(words)
+    STATE["cands"] = [{"tag": n, "count": c} for n, c in cands]
+    return cands[0][0] if cands else (words if isinstance(words, str) else "_".join(words))
 
 
 def safebooru_search(q: str, page: int) -> list:
     tags = "_".join(re.sub(r"[^\w\-]", " ", q).lower().split())  # "ulquiorra cifer" -> ulquiorra_cifer
-    if tags and "_" not in tags:  # a full tag like aizen_sousuke is used exactly as typed
-        tags = best_safebooru_tag(tags)
+    STATE["cands"] = []
+    words = re.sub(r"[^\w\-]", " ", q).lower().split()
+    if words and "_" not in q:  # a full tag like aizen_sousuke is used exactly as typed
+        tags = best_safebooru_tag(words)
     STATE["tag"] = tags
-    parts = ([tags] if tags else []) + ["highres", "solo"]
+    parts = ([tags] if tags else []) + ["highres", "solo", "sort:score:desc"]
     url = "https://safebooru.org/index.php?" + urllib.parse.urlencode(
         {"page": "dapi", "s": "post", "q": "index", "json": "1", "limit": "100", "pid": str(page - 1),
          "tags": " ".join(parts)})
@@ -136,6 +180,49 @@ def safebooru_search(q: str, page: int) -> list:
     return out
 
 
+UNIX_ID = re.compile(r"reddit-[a-z0-9]{4,10}")
+
+
+def unixporn_index() -> list:
+    """dotfiles.lol embeds every r/unixporn rice it knows (~4000) in one page: id, title, WM,
+    distro, colorscheme, tools, score and the i.redd.it screenshot. Fetched once, kept 15 min."""
+    if STATE["index"] is not None and time.time() - STATE["index_at"] < 900:
+        return STATE["index"]
+    html = http_get("https://dotfiles.lol/rices", 12_000_000).decode("utf-8", "replace").replace('\\"', '"')
+    dec, out, pos = json.JSONDecoder(), [], 0
+    while True:
+        i = html.find('{"id":"reddit-', pos)
+        if i < 0:
+            break
+        try:
+            obj, end = dec.raw_decode(html, i)
+        except json.JSONDecodeError:
+            pos = i + 1
+            continue
+        pos = end
+        if isinstance(obj, dict) and UNIX_ID.fullmatch(str(obj.get("id", ""))) and obj.get("preview_image"):
+            out.append(obj)
+    STATE["index"], STATE["index_at"] = out, time.time()
+    return out
+
+
+def unixporn_search(q: str, page: int) -> list:
+    words = [w for w in re.sub(r"[^\w\- ]", " ", q.lower()).split() if w]
+    rows = []
+    for r in unixporn_index():
+        hay = " ".join([str(r.get("title", "")), str(r.get("wm", "")), str(r.get("distro", "")),
+                        str(r.get("colorscheme", "")), " ".join(map(str, r.get("utils_used") or [])),
+                        str(r.get("author", ""))]).lower()
+        if all(w in hay for w in words):
+            rows.append(r)
+    rows.sort(key=lambda r: r.get("score") or 0, reverse=True)
+    start = (page - 1) * 40
+    return [{"source": "unixporn", "id": r["id"], "thumb": r["preview_image"],
+             "res": f"{r.get('wm') or '?'} · {r.get('colorscheme') or '-'} · ▲{r.get('score') or 0}",
+             "title": str(r.get("title", ""))[:120],
+             "page": "https://dotfiles.lol/rices/" + r["id"]} for r in rows[start:start + 40]]
+
+
 def resolve_full_url(source: str, pid: str) -> str:
     """Look the image URL up ourselves from the ID. Never trust a URL from the page."""
     if source == "wallhaven":
@@ -155,6 +242,13 @@ def resolve_full_url(source: str, pid: str) -> str:
             raise ValueError("no such post")
         r = rows[0]
         return f"https://safebooru.org/images/{r['directory']}/{r['image']}"
+    if source == "unixporn":
+        if not UNIX_ID.fullmatch(pid):
+            raise ValueError("bad id")
+        for r in unixporn_index():
+            if r["id"] == pid:
+                return str(r["preview_image"])
+        raise ValueError("no such rice")
     raise ValueError("unknown source")
 
 
@@ -175,13 +269,15 @@ def add_image(source: str, pid: str, kind: str, label: str) -> dict:
         raise ValueError("unexpected file type")
     if kind == "wall":
         WALL_DIR.mkdir(parents=True, exist_ok=True)
-        dest = WALL_DIR / f"{source}-{pid}{ext}"
+        dest = WALL_DIR / f"{source}-{pid.removeprefix('reddit-')}{ext}"
         if dest.exists():
             return {"ok": True, "file": dest.name, "note": "already added"}
         tmp = dest.with_name(f".{dest.name}.part")
         tmp.write_bytes(data)
         os.replace(tmp, dest)
         return {"ok": True, "file": dest.name}
+    if kind == "logo" and source == "unixporn":
+        raise ValueError("r/unixporn posts are whole-desktop screenshots; use them as wallpapers only")
     if kind == "logo":
         im = have_magick()
         if not im:
@@ -249,35 +345,42 @@ button{cursor:pointer}button:hover{background:#31353f}.tab.on{background:#5b6ee1
 input[type=text]{width:22em}main{padding:14px 16px}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(var(--w),1fr));gap:10px}
 .card{position:relative;background:#1b1d24;border-radius:8px;overflow:hidden;cursor:pointer;border:2px solid transparent}
 .card:hover{border-color:#5b6ee1}.card img{width:100%;height:var(--h);object-fit:cover;display:block;background:#222}
-.card .m{position:absolute;left:0;right:0;bottom:0;padding:3px 6px;background:#000a;font-size:11px}
+.card .m{padding:3px 6px;background:#14151a;font-size:11px;color:#9aa0b0}
 .card.done{border-color:#4caf7a}.card.done::after{content:"✓ added";position:absolute;top:6px;right:6px;background:#4caf7a;color:#000;padding:2px 8px;border-radius:10px;font-size:12px}
 .card.busy{opacity:.5}.card.err{border-color:#d9534f}.rm{position:absolute;top:6px;right:6px;background:#d9534fdd;border:0;color:#fff}
-#msg{margin-left:auto;color:#9aa}.hint{color:#8a8fa0;margin:0 0 10px}
+#msg{margin-left:auto;color:#9aa}#chips{margin:0 0 10px;display:flex;gap:6px;flex-wrap:wrap}#chips button{padding:3px 10px;border-radius:14px;font-size:12px}.card .t{padding:4px 6px;font-size:11px;line-height:1.25;max-height:3.8em;overflow:hidden;color:#b8bccb}.card a.pg{position:absolute;top:6px;left:6px;background:#000b;color:#fff;border-radius:10px;padding:1px 7px;font-size:11px;text-decoration:none;z-index:1}.hint{color:#8a8fa0;margin:0 0 10px}
 </style>
 <header>
 <button class="tab on" data-t=wall>Wallpapers</button><button class=tab data-t=logo>Logos</button><button class=tab data-t=mine>My images</button>
 <span id=sf><input type=text id=q placeholder="search, e.g. aizen, nord, forest, city night">
-<select id=src><option value=safebooru>Safebooru (characters)</option><option value=wallhaven>Wallhaven</option></select>
+<select id=src></select>
 <button id=go>Search</button></span><span id=msg></span><button id=quit>Quit</button>
-</header><main><p class=hint id=hint></p><div class=grid id=grid></div>
+</header><main><p class=hint id=hint></p><div id=chips></div><div class=grid id=grid></div>
 <p><button id=more style="display:none">Load more</button></p></main>
 <script>
 const T=new URLSearchParams(location.search).get('t');let tab='wall',page=1;
 const $=s=>document.querySelector(s),msg=t=>$('#msg').textContent=t;
 async function api(path,body){const r=await fetch(path,{method:'POST',headers:{'X-Token':T,'Content-Type':'application/json'},body:JSON.stringify(body||{})});
  const j=await r.json().catch(()=>({ok:false,error:'bad response'}));if(!r.ok||j.ok===false)throw new Error(j.error||r.status);return j}
+const SRC={wall:[['wallhaven','Wallhaven'],['unixporn','r/unixporn (dotfiles.lol)']],logo:[['safebooru','Safebooru (characters)'],['wallhaven','Wallhaven']]};
+const THEMEQ={wall:[['Nord','nord'],['Nord · snow','nord snow'],['Gruvbox','gruvbox'],['Rosé Pine','rose pine'],['Tokyo Night','tokyo night'],['Minimal dark','minimal dark'],['Black & white','monochrome'],['Cyberpunk city','cyberpunk city']],
+ unixporn:[['sway','sway'],['hyprland','hyprland'],['Nord','nord'],['Gruvbox','gruvbox'],['Rosé Pine','rose pine'],['Tokyo Night','tokyo night'],['Catppuccin','catppuccin'],['minimal','minimal'],['black & white','monochrome']]};
+function chips(list){const c=$('#chips');c.innerHTML='';for(const [label,q] of list){const b=document.createElement('button');b.textContent=label;b.onclick=()=>{$('#q').value=q;search(true)};c.appendChild(b)}}
 function setTab(t){tab=t;page=1;document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('on',b.dataset.t===t));
- $('#sf').style.display=t==='mine'?'none':'';$('#src').style.display=t==='logo'?'':'none';
+ $('#sf').style.display=t==='mine'?'none':'';$('#chips').innerHTML='';
+ if(t!=='mine'){const keep=$('#src').value;$('#src').innerHTML=SRC[t].map(([v,l])=>`<option value=${v}>${l}</option>`).join('');if(SRC[t].some(x=>x[0]===keep))$('#src').value=keep;$('#src').onchange=()=>{chips(THEMEQ[$('#src').value]||[]);search(true)};chips(THEMEQ[$('#src').value]||[])}
  const g=$('#grid');g.style.setProperty('--w',t==='wall'?'260px':'170px');g.style.setProperty('--h',t==='wall'?'150px':'240px');
- $('#hint').textContent=t==='wall'?'Click a wallpaper to add it to ~/.config/rice/wallpapers (Settings → Wallpaper lists it).':
-  t==='logo'?'Click a picture to add it as a terminal logo (Super+Ctrl+T picks it). Search a character, e.g. "ulquiorra".':
+ $('#hint').textContent=t==='wall'?'Click a wallpaper to add it to ~/.config/rice/wallpapers (Settings → Wallpaper lists it). "r/unixporn" posts are whole-desktop screenshots: the ↗ link on a card opens its dotfiles.lol page, where the wallpaper and dotfiles repo are linked.':
+  t==='logo'?'Click a picture to add it as a terminal logo (Super+Ctrl+T picks it). Type a character (ulquiorra); if the tag is wrong, click the right one in the chips.':
   'Everything you added. Remove sends a file to the Trash, so you can restore it.';
  t==='mine'?loadMine():search(true)}
 async function search(reset){if(reset){$('#grid').innerHTML='';page=1}msg('searching…');
- try{const j=await api('/api/search',{kind:tab,q:$('#q').value,source:tab==='logo'?$('#src').value:'wallhaven',page});
-  for(const it of j.items)card(it);$('#more').style.display=j.items.length?'':'none';msg(j.items.length?(j.tag?'tag: '+j.tag+' (type the exact tag, e.g. aizen_sousuke, to change it)':''):'nothing found'+(j.tag?' for tag '+j.tag:''))}catch(e){msg('error: '+e.message)}}
+ try{const j=await api('/api/search',{kind:tab,q:$('#q').value,source:$('#src').value,page});
+  if(j.cands&&j.cands.length>1)chips(j.cands.slice(0,8).map(c=>[c.tag+' ('+c.count+')',c.tag]));for(const it of j.items)card(it);$('#more').style.display=j.items.length?'':'none';msg(j.items.length?(j.tag?'tag: '+j.tag+' — wrong character? pick another chip above':''):'nothing found'+(j.tag?' for tag '+j.tag:''))}catch(e){msg('error: '+e.message)}}
 function card(it){const d=document.createElement('div');d.className='card';
- d.innerHTML=`<img loading=lazy referrerpolicy=no-referrer src="${it.thumb}"><div class=m>${it.res} · ${it.source}</div>`;
+ const esc=x=>String(x).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+ d.innerHTML=`<a class=pg href="${esc(it.page)}" target=_blank rel="noopener noreferrer">↗</a><img loading=lazy referrerpolicy=no-referrer src="${esc(it.thumb)}"><div class=m>${esc(it.res)}${it.source==='unixporn'?'':' · '+esc(it.source)}</div>${it.title?`<div class=t>${esc(it.title)}</div>`:''}`;
+ d.querySelector('.pg').onclick=e=>e.stopPropagation();
  d.onclick=async()=>{if(d.classList.contains('done')||d.classList.contains('busy'))return;d.classList.add('busy');msg('adding…');
   try{const j=await api('/api/add',{kind:tab,source:it.source,id:it.id,label:$('#q').value});d.classList.remove('busy','err');d.classList.add('done');msg('saved '+j.file)}
   catch(e){d.classList.remove('busy');d.classList.add('err');msg('error: '+e.message)}};$('#grid').appendChild(d)}
@@ -289,7 +392,7 @@ async function loadMine(){$('#grid').innerHTML='';$('#more').style.display='none
 document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>setTab(b.dataset.t));
 $('#go').onclick=()=>search(true);$('#q').onkeydown=e=>{if(e.key==='Enter')search(true)};
 $('#more').onclick=()=>{page++;search(false)};$('#quit').onclick=async()=>{await api('/api/quit').catch(()=>{});document.body.innerHTML='<p style=padding:2em>Stopped. You can close this tab.</p>'};
-const P=new URLSearchParams(location.search);if(P.get('q'))$('#q').value=P.get('q');setTab(['wall','logo','mine'].includes(P.get('tab'))?P.get('tab'):'wall');
+const P=new URLSearchParams(location.search);if(P.get('q'))$('#q').value=P.get('q');const T0=['wall','logo','mine'].includes(P.get('tab'))?P.get('tab'):'wall';if(P.get('src')&&T0!=='mine'){tab=T0;$('#src').innerHTML=SRC[T0].map(([v,l])=>`<option value=${v}>${l}</option>`).join('');$('#src').value=P.get('src');}setTab(T0);
 </script>"""
 
 
@@ -314,7 +417,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy",
-                         "default-src 'self'; img-src 'self' https://*.wallhaven.cc https://safebooru.org data:; "
+                         "default-src 'self'; img-src 'self' https://*.wallhaven.cc https://safebooru.org https://i.redd.it https://preview.redd.it data:; "
                          "style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'")
         self.end_headers()
         self.wfile.write(body)
@@ -352,7 +455,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path == "/api/search":
                 kind, q, src, page = body.get("kind"), str(body.get("q", ""))[:80], body.get("source"), int(body.get("page", 1))
                 page = max(1, min(page, 50))
-                if kind == "wall":
+                if kind == "wall" and src == "unixporn":
+                    items = unixporn_search(q, page)
+                elif kind == "wall":
                     items = wallhaven_search(q, "wall", page)
                 elif kind == "logo" and src == "safebooru":
                     items = safebooru_search(q, page)
@@ -361,7 +466,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 else:
                     raise ValueError("bad search")
                 return self._json(200, {"ok": True, "items": items,
-                                        "tag": STATE["tag"] if (kind == "logo" and src == "safebooru") else ""})
+                                        "tag": STATE["tag"] if (kind == "logo" and src == "safebooru") else "",
+                                        "cands": STATE["cands"] if (kind == "logo" and src == "safebooru") else []})
             if path == "/api/add":
                 return self._json(200, add_image(str(body.get("source")), str(body.get("id")),
                                                  str(body.get("kind")), str(body.get("label", ""))))

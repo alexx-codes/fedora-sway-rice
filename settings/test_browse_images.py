@@ -228,5 +228,130 @@ class TestSearchQueries(Base):
             m.resolve_full_url("wallhaven", "abc123")
 
 
+INDEX_HTML = (
+    '<script>self.__next_f.push([1,"[{\\"id\\":\\"reddit-aaa111\\",\\"title\\":\\"[Sway] I like blue\\",'
+    '\\"preview_image\\":\\"https://i.redd.it/one.png\\",\\"is_gallery\\":false,\\"author\\":\\"x\\",'
+    '\\"gallery_images\\":[],\\"utils_used\\":[\\"waybar\\",\\"kitty\\"],\\"wm\\":\\"Sway\\",\\"distro\\":\\"Arch\\",'
+    '\\"colorscheme\\":\\"Nord\\",\\"score\\":900,\\"source\\":\\"reddit\\"},'
+    '{\\"id\\":\\"reddit-bbb222\\",\\"title\\":\\"[i3] warm\\",\\"preview_image\\":\\"https://i.redd.it/two.jpg\\",'
+    '\\"gallery_images\\":[],\\"utils_used\\":[],\\"wm\\":\\"i3\\",\\"distro\\":\\"Fedora\\",\\"colorscheme\\":\\"Gruvbox\\",'
+    '\\"score\\":50,\\"source\\":\\"reddit\\"},'
+    '{\\"id\\":\\"reddit-ccc333\\",\\"title\\":\\"no image\\",\\"preview_image\\":\\"\\",\\"wm\\":\\"sway\\",\\"score\\":9999}]"])</script>'
+)
+
+
+class TestUnixporn(Base):
+    def fake_index(self):
+        self.m.http_get = lambda url, limit=0: INDEX_HTML.encode() if "dotfiles.lol" in url else PNG
+
+    def test_index_is_parsed_and_rices_without_an_image_are_skipped(self):
+        self.fake_index()
+        self.assertEqual([r["id"] for r in self.m.unixporn_index()], ["reddit-aaa111", "reddit-bbb222"])
+
+    def test_search_matches_every_word_across_wm_colorscheme_tools_and_sorts_by_score(self):
+        self.fake_index()
+        self.assertEqual([r["id"] for r in self.m.unixporn_search("", 1)], ["reddit-aaa111", "reddit-bbb222"])
+        self.assertEqual([r["id"] for r in self.m.unixporn_search("sway nord", 1)], ["reddit-aaa111"])
+        self.assertEqual([r["id"] for r in self.m.unixporn_search("kitty", 1)], ["reddit-aaa111"])   # a tool
+        self.assertEqual(self.m.unixporn_search("sway gruvbox", 1), [])
+        item = self.m.unixporn_search("blue", 1)[0]
+        self.assertEqual(item["page"], "https://dotfiles.lol/rices/reddit-aaa111")
+        self.assertIn("Nord", item["res"])
+
+    def test_index_is_cached(self):
+        calls = []
+        self.m.http_get = lambda url, limit=0: (calls.append(url), INDEX_HTML.encode())[1]
+        self.m.unixporn_index(); self.m.unixporn_index()
+        self.assertEqual(len(calls), 1)
+
+    def test_add_screenshot_uses_the_url_from_the_index_not_from_the_page(self):
+        fetched = []
+        self.m.http_get = lambda url, limit=0: (fetched.append(url), INDEX_HTML.encode() if "dotfiles" in url else PNG)[1]
+        s, b = self.req("POST", "/api/add", {"kind": "wall", "source": "unixporn", "id": "reddit-aaa111",
+                                              "url": "https://evil.example/x.png"})
+        self.assertEqual(s, 200, b)
+        self.assertEqual((self.rice / "wallpapers/unixporn-aaa111.png").read_bytes(), PNG)
+        self.assertIn("https://i.redd.it/one.png", fetched)
+        self.assertFalse(any("evil" in u for u in fetched))
+
+    def test_bad_rice_ids_and_logo_use_are_refused(self):
+        self.fake_index()
+        for body in ({"source": "unixporn", "id": "../x", "kind": "wall"},
+                     {"source": "unixporn", "id": "reddit-zzz999", "kind": "wall"},
+                     {"source": "unixporn", "id": "reddit-aaa111", "kind": "logo", "label": "x"}):
+            with self.subTest(body=body):
+                self.assertEqual(self.req("POST", "/api/add", body)[0], 400)
+        self.assertEqual(list((self.rice / "wallpapers").iterdir()), [])
+
+    def test_search_endpoint_serves_the_unixporn_source(self):
+        self.fake_index()
+        s, b = self.req("POST", "/api/search", {"kind": "wall", "source": "unixporn", "q": "nord", "page": 1})
+        self.assertEqual(s, 200)
+        self.assertEqual([i["id"] for i in json.loads(b)["items"]], ["reddit-aaa111"])
+
+    def test_allowed_hosts(self):
+        m = load(self.rice)
+        calls = []
+        import urllib.request as ur
+        real = ur.urlopen
+        class R:  # minimal response
+            def __enter__(s): return s
+            def __exit__(s, *a): pass
+            def read(s, n=-1): return b"ok"
+        ur.urlopen = lambda req, timeout=0: (calls.append(req.full_url), R())[1]
+        self.addCleanup(setattr, ur, "urlopen", real)
+        for good in ("https://i.redd.it/a.png", "https://dotfiles.lol/rices", "https://preview.redd.it/a.jpg"):
+            self.assertEqual(m.http_get(good), b"ok")
+        for bad in ("https://i.imgur.com/a.png", "https://reddit.com/r/unixporn", "https://evildotfiles.lol/x",
+                    "https://www.reddit.com/r/unixporn/top.json"):
+            with self.subTest(url=bad), self.assertRaises(ValueError):
+                m.http_get(bad)
+        self.assertEqual(len(calls), 3)
+
+
+class TestSearchQuality(Base):
+    TAGS = (b'<tags>'
+            b'<tag type="4" count="344" name="aizen_sousuke" id="1"/>'
+            b'<tag type="4" count="259" name="aizen_kunitoshi" id="2"/>'
+            b'<tag type="1" count="900" name="aizen_(artist)" id="3"/>'
+            b'<tag type="4" count="2580" name="zero_two_(darling_in_the_franxx)" id="4"/>'
+            b'<tag type="4" count="34" name="zero_two" id="5"/>'
+            b'<tag type="3" count="20000" name="bleach" id="6"/>'
+            b'<tag type="4" count="30" name="noba_(bleach)" id="7"/>'
+            b'<tag type="4" count="40" name="sakurajima_mai" id="8"/>'
+            b'<tag type="0" count="9" name="aizen0" id="9"/>'
+            b'</tags>')
+
+    def tags(self, word):
+        self.m.http_get = lambda url, limit=0: self.TAGS
+        return [n for n, _ in self.m.safebooru_candidates(word)]
+
+    def test_busiest_character_tag_comes_first(self):
+        t = self.tags("aizen")
+        self.assertEqual(t[:2], ["aizen_sousuke", "aizen_kunitoshi"])
+        self.assertNotIn("aizen0", t)
+
+    def test_parenthesised_character_tags_are_kept_and_beat_a_small_exact_match(self):
+        self.assertEqual(self.tags(["zero", "two"])[0], "zero_two_(darling_in_the_franxx)")
+
+    def test_a_series_name_finds_the_series_tag(self):
+        self.assertEqual(self.tags(["bleach"])[0], "bleach")
+
+    def test_family_name_first_order_is_matched(self):
+        self.assertEqual(self.tags(["mai", "sakurajima"])[0], "sakurajima_mai")
+
+    def test_wallhaven_falls_back_to_single_words_when_the_phrase_finds_little(self):
+        def fake(url, limit=0):
+            from urllib.parse import parse_qs, urlparse
+            q = parse_qs(urlparse(url).query)["q"][0].split()[0]
+            ids = {"nord": ["a1", "a2"], "forest": ["b1", "b2"]}.get("nord" if q == "nord" else q, [])
+            if "nord" in parse_qs(urlparse(url).query)["q"][0] and "forest" in parse_qs(urlparse(url).query)["q"][0]:
+                ids = ["a1"]
+            return json.dumps({"data": [{"id": i, "thumbs": {"small": "s", "large": "l"}, "resolution": "1x1"} for i in ids]}).encode()
+        self.m.http_get = fake
+        got = [r["id"] for r in self.m.wallhaven_search("nord forest", "wall", 1)]
+        self.assertEqual(got, ["a1", "a2", "b1", "b2"])   # phrase match first, then each word, no duplicates
+
+
 if __name__ == "__main__":
     unittest.main()
