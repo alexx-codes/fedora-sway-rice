@@ -92,7 +92,7 @@ logo_series() {
     case "$1" in
         bleach) echo "Bleach" ;; aizen) echo "Bleach · Aizen" ;; grimmjow) echo "Bleach · Grimmjow" ;;
         ulquiorra) echo "Bleach · Ulquiorra" ;; rukia) echo "Bleach · Rukia" ;;
-        orihime) echo "Bleach · Orihime" ;; rangiku) echo "Bleach · Rangiku" ;;
+        orihime) echo "Bleach · Orihime" ;;
         bunnygirl) echo "Bunny Girl Senpai" ;; married) echo "More Than a Married Couple" ;;
         *) echo "$1" ;;
     esac
