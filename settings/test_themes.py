@@ -255,6 +255,38 @@ class TestSwitcher(SwitcherBase):
         self.assertNotEqual(self.run_sw("--no-reload", "partial").returncode, 0)
         self.assertEqual(self.colors(), before)
 
+    def commented_palette(self, **overrides):
+        text = (self.rice / "themes/ashfall.env").read_text()
+        out = []
+        for line in text.splitlines():
+            key = line.split("=", 1)[0]
+            out.append(f"{key}={overrides[key]}" if key in overrides else line)
+        return "\n".join(out) + "\n"
+
+    def test_trailing_comments_in_a_palette_never_reach_the_generated_files(self):
+        # "ACCENT=8fa0b3  # note" used to pass the contrast gate (it reads six characters) and then be
+        # written verbatim, comment and all, into the css / json / sway files
+        (self.rice / "themes/commented.env").write_text(
+            self.commented_palette(NAME='"Commented"  # my theme', ACCENT="8fa0b3   # accent"))
+        r = self.run_sw("--no-reload", "commented")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        css = (self.rice / "theme/colors.css").read_text()
+        self.assertIn("@define-color accent #8fa0b3;", css)
+        for f in (self.rice / "theme").glob("*"):
+            if f.is_file() and f.name != "colors.env":
+                self.assertNotIn("# accent", f.read_text(), f.name)
+                self.assertNotIn("# my theme", f.read_text(), f.name)
+        self.assertIn("Commented", r.stdout)
+        self.assertNotIn("my theme", r.stdout)
+
+    def test_a_colour_that_is_not_six_hex_digits_is_rejected_and_nothing_changes(self):
+        before = self.colors()
+        for bad in ("#8fa0b3", "8fa0b", "8fa0b3ff", "red"):
+            with self.subTest(bad=bad):
+                (self.rice / "themes/badhex.env").write_text(self.commented_palette(ACCENT=bad))
+                self.assertNotEqual(self.run_sw("--no-reload", "badhex").returncode, 0)
+                self.assertEqual(self.colors(), before)
+
     def test_unknown_and_path_like_names_are_refused(self):
         before = self.colors()
         for name in ("nope", "../scripts/theme-gen", "a/b", ".."):

@@ -36,7 +36,9 @@ THUMBS="${RICE_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/rice}/thumbs"
 NEW_DAYS="${RICE_NEW_DAYS:-7}"   # logos added within this many days are listed first in the menu
 
 # env_get <file> <KEY> — read KEY=value from a palette without sourcing it.
-env_get() { sed -n "s/^$2=//p" "$1" | head -n1 | tr -d '"'; }
+# env_get <file> <KEY> — the value: a "quoted value" (anything after the closing quote is a comment) or a bare
+# value without its trailing "  # comment".
+env_get() { sed -n "s/^$2=//p" "$1" | head -n1 | sed -E 's/^"([^"]*)".*$/\1/; t; s/[[:space:]]+#.*$//; s/[[:space:]]+$//'; }
 
 slugs() {
     local f

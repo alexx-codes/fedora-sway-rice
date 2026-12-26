@@ -5,10 +5,18 @@ Offline: a real server on 127.0.0.1 in a throwaway RICE_DIR; the network sources
 are replaced with fakes, so nothing is downloaded and no real ~/.config file is
 touched. Run: python3 -I settings/test_browse_images.py
 """
+import json
+import http.client
+import urllib.error
+import time
+import threading
+import subprocess
+import socket
 import http.client
 import importlib.util
 import json
 import os
+import re
 import shutil
 import urllib.error
 import urllib.parse
@@ -867,6 +875,104 @@ class TestLinksAndStars(Base):
         n = self.logo()
         self.assertEqual(self.req("POST", "/api/star", {"name": n, "on": True}, token=None)[0], 403)
         self.assertEqual(self.favs(), [])
+
+
+class TestRobustness(Base):
+    """Requests that used to drop the connection, hang a thread or lose data."""
+
+    def raw(self, head: str, body: bytes = b"", wait: float = 5.0) -> bytes:
+        c = socket.create_connection(("127.0.0.1", self.port), timeout=wait)
+        try:
+            c.sendall(head.encode() + body)
+            data = b""
+            while True:                      # the server closes after replying ("Connection: close")
+                chunk = c.recv(65536)
+                if not chunk:
+                    return data
+                data += chunk
+                if b"\r\n\r\n" in data and b"Content-Length: 0" in data:
+                    return data
+                head_part, _, rest = data.partition(b"\r\n\r\n")
+                m = re.search(rb"Content-Length: (\d+)", head_part)
+                if m and len(rest) >= int(m.group(1)):
+                    return data
+        finally:
+            c.close()
+
+    def post_raw(self, path, body: bytes, extra="", length=None):
+        n = len(body) if length is None else length
+        head = (f"POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\nX-Token: {self.tok}\r\n"
+                f"Content-Type: application/json\r\nContent-Length: {n}\r\n{extra}Connection: close\r\n\r\n")
+        return self.raw(head, body)
+
+    def test_a_json_body_that_is_not_an_object_gets_a_400_not_a_dropped_connection(self):
+        for body in (b"[1, 2]", b"null", b'"text"', b"42"):
+            with self.subTest(body=body):
+                reply = self.post_raw("/api/search", body)
+                self.assertTrue(reply.startswith(b"HTTP/1.0 400") or reply.startswith(b"HTTP/1.1 400"), reply[:60])
+                self.assertIn(b"JSON object", reply)
+
+    def test_a_negative_content_length_does_not_hang_the_handler(self):
+        # read(-5) waits for the client to close; the client here keeps the socket open
+        reply = self.post_raw("/api/mine", b"", length=-5)
+        self.assertIn(b" 200 ", reply.split(b"\r\n")[0])
+
+    def test_an_idle_connection_is_dropped_instead_of_holding_a_thread_forever(self):
+        self.assertIsNotNone(self.m.Handler.timeout)
+        self.m.Handler.timeout = 1                       # per-connection, read when the connection opens
+        c = socket.create_connection(("127.0.0.1", self.port), timeout=6)
+        self.addCleanup(c.close)
+        self.assertEqual(c.recv(10), b"")                # the server closed it; it did not wait for us
+
+    def test_local_and_tool_failures_are_not_blamed_on_the_network(self):
+        def boom(exc):
+            def f(*a, **k): raise exc
+            return f
+        self.m.mine = boom(PermissionError(13, "denied"))
+        st, data = self.req("POST", "/api/mine")
+        self.assertEqual(st, 400); self.assertIn("could not save", json.loads(data)["error"])
+        self.m.mine = boom(subprocess.TimeoutExpired("magick", 1))
+        st, data = self.req("POST", "/api/mine")
+        self.assertEqual(st, 400); self.assertIn("too long", json.loads(data)["error"])
+        self.m.mine = boom(ConnectionRefusedError())
+        st, data = self.req("POST", "/api/mine")
+        self.assertIn("could not reach that site", json.loads(data)["error"])
+
+    def test_wallhaven_keeps_what_it_found_when_a_later_word_search_is_rate_limited(self):
+        calls = []
+        def once(q, kind, page):
+            calls.append(q)
+            if len(calls) == 1:
+                return [{"source": "wallhaven", "id": "aaa111", "thumb": "", "res": "1x1", "page": ""}]
+            raise urllib.error.HTTPError("u", 429, "Too Many Requests", {}, None)
+        self.m._wallhaven_once = once
+        out = self.m.wallhaven_search("one two three four five six seven", "wall", 1)
+        self.assertEqual([r["id"] for r in out], ["aaa111"])
+        self.assertLessEqual(len(calls), 2)              # it stopped at the first 429
+
+    def test_wallhaven_looks_up_at_most_four_words(self):
+        calls = []
+        self.m._wallhaven_once = lambda q, kind, page: calls.append(q) or []
+        self.m.wallhaven_search(" ".join("w%d" % i for i in range(30)), "wall", 1)
+        self.assertEqual(len(calls), 1 + 4)
+
+    def test_two_stars_at_once_are_both_kept(self):
+        logos = self.rice / "themes/logos/more"
+        names = [f"logo{i}.png" for i in range(8)]
+        for n in names:
+            (logos / n).write_bytes(PNG)
+        real_read = self.m.read_favs
+        def slow_read():                                 # widen the read-modify-write window
+            lines = real_read(); time.sleep(0.03); return lines
+        self.m.read_favs = slow_read
+        errors = []
+        def star(n):
+            try: self.m.set_star(n, True)
+            except Exception as e: errors.append(repr(e))
+        ts = [threading.Thread(target=star, args=(n,)) for n in names]
+        [t.start() for t in ts]; [t.join() for t in ts]
+        self.assertEqual(errors, [])
+        self.assertEqual(sorted(l for l in real_read() if l), sorted(f"more/logo{i}" for i in range(8)))
 
 
 if __name__ == "__main__":

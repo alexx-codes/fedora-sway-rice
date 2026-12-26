@@ -36,6 +36,7 @@ Remove sends the file (and the logo's repo copy) to the Trash; the wallpaper cur
 Env overrides: RICE_DIR, RICE_WALLPAPER_DIR, RICE_REPO (repo checkout; empty = no repo copy),
 RICE_BROWSE_TRASH=move to move instead of gio trash (tests).
 """
+import errno
 import hashlib
 import http.client
 import http.server
@@ -149,8 +150,12 @@ def wallhaven_search(q: str, kind: str, page: int) -> list:
     words = [w for w in q.split() if not w.startswith(("-", "+"))]
     if len(out) < 12 and len(words) > 1 and page == 1:
         seen = {r["id"] for r in out}
-        for w in words:
-            for r in _wallhaven_once(w, kind, 1):
+        for w in words[:4]:                  # each word is a request, and Wallhaven rate-limits (HTTP 429)
+            try:
+                found = _wallhaven_once(w, kind, 1)
+            except (urllib.error.URLError, OSError, ValueError):
+                break                        # keep what we have
+            for r in found:
                 if r["id"] not in seen:
                     seen.add(r["id"])
                     out.append(r)
@@ -568,6 +573,9 @@ def read_favs() -> list:
         return []
 
 
+_FAV_LOCK = threading.RLock()    # the server is threaded: read-modify-write of favorites.txt must not interleave
+
+
 def write_favs(lines) -> None:
     f = fav_path()
     f.parent.mkdir(parents=True, exist_ok=True)
@@ -581,10 +589,11 @@ def set_star(name: str, on: bool) -> dict:
     if name != os.path.basename(name) or name.startswith(".") or not (LOGO_DIR / name).is_file():
         raise ValueError("no such logo")
     fid = f"more/{Path(name).stem}"
-    lines = [l for l in read_favs() if l.strip() != fid]
-    if on:
-        lines.append(fid)
-    write_favs(lines)
+    with _FAV_LOCK:
+        lines = [l for l in read_favs() if l.strip() != fid]
+        if on:
+            lines.append(fid)
+        write_favs(lines)
     return {"ok": True, "starred": on}
 
 
@@ -612,8 +621,10 @@ def remove_image(kind: str, name: str) -> dict:
         if link.is_symlink() and os.path.realpath(link) == str(p.resolve()):
             raise ValueError("that is the wallpaper in use right now; pick another one first")
     note = _trash(p)
-    if kind == "logo" and read_favs():                    # a removed logo must not linger as a star
-        write_favs([l for l in read_favs() if l.strip() != f"more/{Path(name).stem}"])
+    if kind == "logo":                                    # a removed logo must not linger as a star
+        with _FAV_LOCK:
+            if read_favs():
+                write_favs([l for l in read_favs() if l.strip() != f"more/{Path(name).stem}"])
     twin = REPO_WALL if kind == "wall" else REPO_LOGO
     if twin is not None and (twin / name).is_file() and not (twin / name).is_symlink():
         try:
@@ -787,6 +798,7 @@ $('#quit').onclick=async()=>{await api('/api/quit').catch(()=>{});document.body.
 
 class Handler(http.server.BaseHTTPRequestHandler):
     server_version = "rice-browse"
+    timeout = 30        # per socket read: an idle or stalled connection is dropped instead of holding a thread
 
     def log_message(self, *a):  # quiet
         pass
@@ -848,8 +860,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 cut = qs.get("cutout", [""])[0]
                 return self._json(200, upload_image(data, qs.get("kind", [""])[0], qs.get("name", [""])[0][:100],
                                                     {"true": True, "false": False}.get(cut)))
-            n = int(self.headers.get("Content-Length") or 0)
+            n = max(0, int(self.headers.get("Content-Length") or 0))     # read(-1) would wait for EOF
             body = json.loads(self.rfile.read(min(n, 20000)) or b"{}")
+            if not isinstance(body, dict):
+                raise ValueError("the request body must be a JSON object")
             if path == "/api/search":
                 kind, q, src, page = body.get("kind"), str(body.get("q", ""))[:80], body.get("source"), int(body.get("page", 1))
                 page = max(1, min(page, 50))
@@ -889,10 +903,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 threading.Thread(target=STATE["server"].shutdown, daemon=True).start()
                 return
             self._json(404, {"ok": False, "error": "not found"})
-        except (ValueError, KeyError, TypeError, urllib.error.URLError, json.JSONDecodeError) as e:
+        except (ValueError, KeyError, TypeError, AttributeError, urllib.error.URLError, json.JSONDecodeError) as e:
             self._json(400, {"ok": False, "error": str(e)[:200]})
-        except (OSError, http.client.HTTPException) as e:    # refused, timed out, DNS, TLS: still a JSON answer
-            self._json(400, {"ok": False, "error": f"could not reach that site ({type(e).__name__})"})
+        except subprocess.SubprocessError as e:             # magick / rembg timed out or failed to run
+            self._json(400, {"ok": False, "error": f"the image tool failed or took too long ({type(e).__name__})"})
+        except (OSError, http.client.HTTPException) as e:    # still a JSON answer
+            local = isinstance(e, (PermissionError, FileNotFoundError, IsADirectoryError, NotADirectoryError)) \
+                or getattr(e, "errno", None) in (errno.ENOSPC, errno.EROFS, errno.EDQUOT)
+            msg = (f"could not save the file ({type(e).__name__})" if local
+                   else f"could not reach that site ({type(e).__name__})")
+            self._json(400, {"ok": False, "error": msg})
 
 
 class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):

@@ -196,5 +196,26 @@ class TestLidAndPowerMenu(Sandbox):
         self.assertNotIn("systemctl suspend", self.calls())
 
 
+class TestIdleMinutes(Sandbox):
+    def idle(self, conf):
+        (self.tmp / "idle.conf").write_text(conf)
+        self.env["RICE_IDLE_CONF"] = str(self.tmp / "idle.conf")
+        r = self.run_script("swayidle-run.sh", "--print")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def test_zero_padded_minutes_are_decimal_not_octal(self):
+        # "08" is an invalid octal in $(( )): it used to abort and leave the idle lock without a timeout
+        out = self.idle("LOCK_MINUTES=08\nSCREEN_OFF_MINUTES=15\n")
+        self.assertIn("timeout 480 ", out)
+        self.assertIn("lock.sh", out.split("timeout 480 ")[1].split(" timeout")[0])
+
+    def test_010_means_ten_not_eight(self):
+        self.assertIn("timeout 600 ", self.idle("LOCK_MINUTES=010\nSCREEN_OFF_MINUTES=15\n"))
+
+    def test_plain_minutes_still_work(self):
+        self.assertIn("timeout 300 ", self.idle("LOCK_MINUTES=5\nSCREEN_OFF_MINUTES=15\n"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

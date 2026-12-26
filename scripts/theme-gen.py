@@ -32,6 +32,7 @@ checkout it would commit wallpaper colors over the authored palette, so the
 preview harness points --out at a scratch dir instead.
 """
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -55,7 +56,12 @@ def parse_env(path: Path) -> dict:
         if not line or line.startswith("#") or "=" not in line:
             continue
         k, v = line.split("=", 1)
-        vals[k.strip()] = v.strip().strip('"')
+        v = v.strip()
+        if v.startswith('"') and v.find('"', 1) > 0:     # "quoted value" (a comment may follow it)
+            v = v[1:v.find('"', 1)]
+        else:                                            # bare value: drop a trailing "  # comment"
+            v = re.split(r"\s+#", v, maxsplit=1)[0].strip()
+        vals[k.strip()] = v
     return vals
 
 
@@ -137,6 +143,12 @@ def check_contrast(t: dict) -> None:
     # than keeping a second hardcoded copy of the color list — the two paths
     # covering different colors was a real risk, not a hypothetical one.
     problems = []
+    # A colour that is not exactly six hex digits (a stray comment, "#fff", a typo) used to pass the
+    # gate on its first six characters and then be written verbatim into every generated file.
+    malformed = [f"{n}={t[n]!r}" for n in ("BG", *(n for n, _ in checked_pairs(t)))
+                 if n in t and not re.fullmatch(r"[0-9a-fA-F]{6}", t[n])]
+    if malformed:
+        sys.exit("palette FAILED — not 6-digit hex (no '#'): nothing generated:\n  " + "\n  ".join(malformed))
     for name, floor in checked_pairs(t):
         c = contrast(t[name], t["BG"])
         if c < floor:
