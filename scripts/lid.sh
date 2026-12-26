@@ -34,16 +34,25 @@ case "${1:-}" in
         if [ -n "$vms" ]; then
             notify-send -u critical -a lid "Lid closed — NOT suspending" \
                 "Running VMs: $(echo "$vms" | tr '\n' ' ')" 2>/dev/null || true
-            "$HOME/.config/rice/scripts/lock.sh" --pre-sleep
+            "$HOME/.config/rice/scripts/lock.sh" --pre-sleep || notify-send -u critical -a lid \
+                "Screen lock FAILED" "The session is not locked." 2>/dev/null || true
             swaymsg "output * power off" >/dev/null 2>&1 || true
         elif external_active; then
             notify-send -a lid "Lid closed — staying on external display" \
                 "Laptop panel off until you reopen the lid." 2>/dev/null || true
-            "$HOME/.config/rice/scripts/lock.sh" --pre-sleep
+            "$HOME/.config/rice/scripts/lock.sh" --pre-sleep || notify-send -u critical -a lid \
+                "Screen lock FAILED" "The session is not locked." 2>/dev/null || true
             swaymsg "output eDP-1 power off" >/dev/null 2>&1 || true
         else
-            # swayidle's before-sleep hook locks ahead of the suspend
-            systemctl suspend
+            # Lock here rather than trusting swayidle's before-sleep hook alone: swayidle can be stopped,
+            # failed or missing, and suspending an unlocked laptop is the one thing this must never do.
+            # lock.sh is a no-op when the screen is already locked, so the hook finding it locked is fine.
+            if "$HOME/.config/rice/scripts/lock.sh" --pre-sleep; then
+                systemctl suspend
+            else
+                notify-send -u critical -a lid "Lid closed — NOT suspending" \
+                    "The screen could not be locked, so the laptop stays awake." 2>/dev/null || true
+            fi
         fi
         ;;
     open)

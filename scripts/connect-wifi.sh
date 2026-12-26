@@ -25,6 +25,10 @@ refresh_bar() { pkill "-RTMIN+${WAYBAR_SIGNAL}" waybar 2>/dev/null || true; }
 
 menu() { rofi -dmenu -i "$@" -theme-str 'listview { lines: 8; }'; }
 
+# nmcli's terse output (-t / --get-values) escapes ':' and '\' with a backslash. Undo that, or a
+# network called "a:b" is looked up and connected to as "a\:b".
+unescape() { sed 's/\\\(.\)/\1/g'; }
+
 # --- radio state row ------------------------------------------------------
 state=$(nmcli -t radio wifi 2>/dev/null) || {
     notify_fail "Wi-Fi menu failed" "NetworkManager is not responding."
@@ -53,7 +57,7 @@ nmcli device wifi rescan 2>/dev/null &
 
 mapfile -t ssids < <(
     nmcli --get-values SSID device wifi list 2>/dev/null \
-        | grep -v '^$' | awk '!seen[$0]++'
+        | grep -v '^$' | unescape | awk '!seen[$0]++'
 )
 
 chosen=$(printf '%s\n' "$toggle" "${ssids[@]}" | menu -selected-row 1 -p "Wi-Fi") || exit 0
@@ -70,19 +74,28 @@ fi
 # --- connect -----------------------------------------------------------
 ssid=$chosen
 
-if nmcli --get-values NAME connection show 2>/dev/null | grep -qxF "$ssid"; then
+if nmcli --get-values NAME connection show 2>/dev/null | unescape | grep -qxF "$ssid"; then
     # Known connection — bring it up, no password needed.
     run_or_report "connect to $ssid" nmcli connection up id "$ssid" || exit 1
 else
+    # SECURITY is the last field and never holds a ':', so split on the last colon, then unescape the SSID
     security=$(nmcli -t -f SSID,SECURITY device wifi list 2>/dev/null \
-        | awk -F: -v s="$ssid" '$1 == s { print $2; exit }')
+        | sed -E 's/^(.*):([^:]*)$/\1\t\2/' \
+        | while IFS=$'\t' read -r id sec; do
+            if [ "$(printf '%s' "$id" | unescape)" = "$ssid" ]; then printf '%s\n' "$sec"; break; fi
+        done)
     if [ -z "$security" ] || [ "$security" = "--" ]; then
         run_or_report "connect to $ssid" nmcli device wifi connect "$ssid" || exit 1
     else
         password=$(printf '' | menu -password -l 0 -p "Password for $ssid") || exit 0
         [ -n "$password" ] || exit 0
-        run_or_report "connect to $ssid" \
-            nmcli device wifi connect "$ssid" password "$password" || exit 1
+        # Not run_or_report: its failure message quotes the whole command line, password included, and
+        # that goes to the notification daemon's history and the journal.
+        if ! err=$(nmcli device wifi connect "$ssid" password "$password" 2>&1); then
+            err=${err//"$password"/***}
+            notify_fail "connect to $ssid failed" "${err:-nmcli failed}"
+            exit 1
+        fi
     fi
 fi
 

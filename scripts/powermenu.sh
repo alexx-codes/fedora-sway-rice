@@ -18,7 +18,8 @@ choice=$(printf '%s\n' \
 case "$choice" in
     *Lock)     ~/.config/rice/scripts/lock.sh ;;
     *Logout)   swaymsg exit ;;
-    *Suspend)  systemctl suspend ;;
+    # lock first, here: relying on swayidle's before-sleep hook alone suspends unlocked if swayidle is down
+    *Suspend)  ~/.config/rice/scripts/lock.sh --pre-sleep && systemctl suspend ;;
     *Reboot)   systemctl reboot ;;
     *Shutdown) systemctl poweroff ;;
 esac
