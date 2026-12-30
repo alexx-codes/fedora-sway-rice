@@ -1,9 +1,12 @@
-// Desktop widgets: clock, calendar, weather, now playing. Sits behind windows.
+// Desktop widgets: clock, date, calendar. Sits behind windows.
+//   clock     click: digital / hands      right-click: 24h / 12h
+//   date      click: today's study plan
+//   calendar  arrows or scroll: month     title: back to today     day: its plan
 import QtQuick
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
-import Quickshell.Services.Mpris
+import "study.js" as S
 
 PanelWindow {
     id: win
@@ -15,175 +18,155 @@ PanelWindow {
     color: "transparent"
     WlrLayershell.layer: WlrLayer.Bottom
     WlrLayershell.namespace: "glasswing-widgets"
-    WlrLayershell.keyboardFocus: WlrKeyboardFocus.OnDemand
     mask: Region { item: column }
 
     SystemClock { id: clock; precision: SystemClock.Minutes }
+    readonly property string today: S.iso(clock.date)
+    function plan(date) { Quickshell.execDetached(["qs", "-p", Quickshell.shellDir + "/study.qml", "ipc", "call", "study", "day", date]); }
+
+    // The planner owns this file; here it is only read, for the dots and the date tile.
+    property var study: null
+    FileView {
+        path: Theme.dataDir + "/study.json"
+        watchChanges: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoaded: { try { win.study = S.clean(JSON.parse(text())); } catch (e) {} }
+    }
+    function planned(date) { return study ? S.sessions(study, date, today).filter(s => !S.isSkipped(study, date, s.id)) : []; }
+
+    property bool hands: false
+    property bool h12: false
+    FileView {
+        id: prefs
+        path: Theme.dataDir + "/clock.json"
+        printErrors: false
+        onLoaded: { try { const p = JSON.parse(text()); win.hands = p.hands === true; win.h12 = p.h12 === true; } catch (e) {} }
+    }
+    function keep() { prefs.setText(JSON.stringify({ hands: hands, h12: h12 }) + "\n"); }
+
+    component Tile: Glass {
+        id: t
+        property alias hovered: ma.containsMouse
+        signal tapped(var button)
+        width: (column.width - Theme.gap) / 2; height: Theme.tileH; radius: 38
+        gx: column.x + x; gy: column.y + y; screenSize: win.scr
+        scale: ma.pressed ? 0.97 : 1
+        Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutQuad } }
+        Rectangle { anchors.fill: parent; radius: t.radius; color: "white"; opacity: ma.containsMouse ? 0.06 : 0; Behavior on opacity { NumberAnimation { duration: 120 } } }
+        MouseArea { id: ma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; acceptedButtons: Qt.LeftButton | Qt.RightButton; onClicked: e => t.tapped(e.button) }
+    }
 
     Item {
         id: column
-        x: Theme.colX; y: Theme.colY; width: Theme.colW; height: Theme.studyY - Theme.colY - Theme.gap
+        x: Theme.colX; y: Theme.colY; width: Theme.colW; height: Theme.tileH + Theme.calH + Theme.gap
 
-        // ---- clock: time inside a ring that fills as the day passes
-        Glass {
-            id: clockTile
-            width: Theme.tileH; height: Theme.tileH; radius: 40
-            gx: column.x; gy: column.y; screenSize: win.scr
+        // ---- clock
+        Tile {
+            onTapped: b => { if (b === Qt.RightButton) win.h12 = !win.h12; else win.hands = !win.hands; win.keep(); }
+            Column {
+                anchors.centerIn: parent; spacing: 0
+                opacity: win.hands ? 0 : 1
+                Behavior on opacity { NumberAnimation { duration: 180 } }
+                Label { anchors.horizontalCenter: parent.horizontalCenter; text: win.h12 ? Qt.formatDateTime(clock.date, "h:mm AP").split(" ")[0] : Qt.formatDateTime(clock.date, "HH:mm"); font.family: Theme.display; font.pixelSize: 58; font.weight: Font.DemiBold; font.letterSpacing: -1.5 }
+                Label { anchors.horizontalCenter: parent.horizontalCenter; visible: win.h12; text: Qt.formatDateTime(clock.date, "AP"); color: Theme.dim; font.weight: Font.DemiBold }
+            }
             Canvas {
-                id: ring
-                anchors.fill: parent; anchors.margins: 13
-                property real frac: (clock.hours * 60 + clock.minutes) / 1440
+                anchors.fill: parent; anchors.margins: 14
+                opacity: win.hands ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: 180 } }
+                property int mins: clock.hours * 60 + clock.minutes
                 property color c: Theme.accent
-                onFracChanged: requestPaint()
+                onMinsChanged: requestPaint()
                 onCChanged: requestPaint()
                 onPaint: {
-                    const x = getContext("2d"), m = width / 2, r = m - 4, s = -Math.PI / 2;
-                    x.reset(); x.lineWidth = 5; x.lineCap = "round";
-                    x.strokeStyle = "rgba(255,255,255,0.16)"; x.beginPath(); x.arc(m, m, r, 0, 2 * Math.PI); x.stroke();
-                    x.strokeStyle = c; x.beginPath(); x.arc(m, m, r, s, s + 2 * Math.PI * Math.max(frac, 0.002)); x.stroke();
+                    const x = getContext("2d"), m = width / 2;
+                    x.reset(); x.translate(m, m); x.lineCap = "round";
+                    for (let i = 0; i < 12; i++) {
+                        const big = i % 3 === 0;
+                        x.save(); x.rotate(i * Math.PI / 6);
+                        x.strokeStyle = big ? "rgba(255,255,255,0.95)" : "rgba(255,255,255,0.4)"; x.lineWidth = big ? 4 : 2.5;
+                        x.beginPath(); x.moveTo(0, -m + 4); x.lineTo(0, -m + (big ? 14 : 10)); x.stroke(); x.restore();
+                    }
+                    const hand = (a, len, w, col) => { x.save(); x.rotate(a); x.strokeStyle = col; x.lineWidth = w; x.beginPath(); x.moveTo(0, 0); x.lineTo(0, -len); x.stroke(); x.restore(); };
+                    hand(mins / 720 * 2 * Math.PI, m * 0.48, 7, "#f6f7fb");
+                    hand((mins % 60) / 60 * 2 * Math.PI, m * 0.74, 5, c);
+                    x.fillStyle = "#f6f7fb"; x.beginPath(); x.arc(0, 0, 5.5, 0, 2 * Math.PI); x.fill();
                 }
             }
+        }
+
+        // ---- date
+        Tile {
+            anchors.right: parent.right
+            onTapped: win.plan(before ? win.study.start : win.today)
+            readonly property var todo: win.planned(win.today)
+            readonly property bool before: win.study !== null && S.num(win.today) < S.num(win.study.start)
             Column {
-                anchors.centerIn: parent
-                Label { anchors.horizontalCenter: parent.horizontalCenter; text: Qt.formatDateTime(clock.date, "HH:mm"); font.family: Theme.display; font.pixelSize: 42; font.weight: Font.Medium }
-                Label { anchors.horizontalCenter: parent.horizontalCenter; text: Qt.formatDateTime(clock.date, "dddd"); color: Theme.dim; font.pixelSize: 12 }
+                x: 22; y: 20; width: parent.width - 40; spacing: -4
+                Label { text: Qt.formatDateTime(clock.date, "dddd"); color: Theme.accent; font.weight: Font.Bold; font.pixelSize: 15 }
+                Label { text: clock.date.getDate(); font.family: Theme.display; font.pixelSize: 64; font.weight: Font.Medium; font.letterSpacing: -2 }
+            }
+            Label {
+                x: 22; anchors.bottom: parent.bottom; anchors.bottomMargin: 20; width: parent.width - 40
+                color: Theme.dim; font.pixelSize: 12; font.weight: Font.Medium
+                text: parent.before ? "Plan starts " + Qt.formatDate(new Date(win.study.start + "T12:00:00"), "d MMM")
+                    : parent.todo.length ? win.study.tracks[parent.todo[0].track].name + (parent.todo.length > 1 ? " +" + (parent.todo.length - 1) : "") : "No study today"
             }
         }
 
         // ---- calendar
         Glass {
             id: cal
-            anchors.right: parent.right
-            width: parent.width - clockTile.width - Theme.gap; height: Theme.tileH; radius: 28
-            gx: column.x + x; gy: column.y; screenSize: win.scr
-            readonly property int year: clock.date.getFullYear()
-            readonly property int month: clock.date.getMonth()
-            readonly property int today: clock.date.getDate()
-            readonly property int lead: (new Date(year, month, 1).getDay() + 6) % 7      // Monday first
-            readonly property int days: new Date(year, month + 1, 0).getDate()
-            Label { x: 18; y: 12; text: Qt.formatDateTime(clock.date, "MMMM"); font.weight: Font.Bold; color: Theme.accent }
-            Label { anchors.right: parent.right; anchors.rightMargin: 18; y: 12; text: cal.year; color: Theme.dim }
+            y: Theme.tileH + Theme.gap; width: parent.width; height: Theme.calH; radius: 38
+            gx: column.x; gy: column.y + y; screenSize: win.scr
+            property int shift: 0                                    // months away from today
+            readonly property date first: new Date(clock.date.getFullYear(), clock.date.getMonth() + shift, 1)
+            readonly property string start: S.monday(S.iso(first))
+            readonly property real cw: (width - 36) / 7
+            Connections { target: win; function onTodayChanged() { cal.shift = 0; } }
+            WheelHandler { property real sum: 0; acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                onWheel: e => { sum += e.angleDelta.y; if (Math.abs(sum) >= 120) { cal.shift += sum > 0 ? -1 : 1; sum = 0; } } }
+
+            Label {
+                x: 24; y: 20; text: Qt.formatDate(cal.first, cal.first.getFullYear() === clock.date.getFullYear() ? "MMMM" : "MMMM yyyy"); font.pixelSize: 17; font.weight: Font.Bold
+                color: back.containsMouse && cal.shift ? Theme.fg : Theme.accent
+                MouseArea { id: back; anchors.fill: parent; anchors.margins: -6; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: cal.shift = 0 }
+            }
+            Row {
+                anchors { right: parent.right; rightMargin: 18 } y: 16; spacing: 6
+                Btn { visible: cal.shift !== 0; size: 28; text: "Today"; onClicked: cal.shift = 0 }
+                Btn { size: 28; icon: "\uf053"; onClicked: cal.shift-- }
+                Btn { size: 28; icon: "\uf054"; onClicked: cal.shift++ }
+            }
+            Row {
+                x: 18; y: 56
+                Repeater { model: ["M", "T", "W", "T", "F", "S", "S"]
+                    Label { required property string modelData; required property int index; width: cal.cw; horizontalAlignment: Text.AlignHCenter; text: modelData; color: Theme.dim; opacity: index > 4 ? 0.7 : 1; font.pixelSize: 11; font.weight: Font.DemiBold } }
+            }
             Grid {
-                x: 14; y: 34; columns: 7
-                readonly property real cw: (cal.width - 28) / 7
+                x: 18; y: 76; columns: 7
                 Repeater {
-                    model: ["M", "T", "W", "T", "F", "S", "S"]
-                    Label { required property string modelData; width: parent.cw; height: 17; horizontalAlignment: Text.AlignHCenter; text: modelData; color: Theme.dim; font.pixelSize: 10 }
-                }
-                Repeater {
-                    model: cal.lead + cal.days
+                    model: 42
                     Item {
+                        id: c
                         required property int index
-                        readonly property int day: index - cal.lead + 1
-                        width: parent.cw; height: 19
-                        Rectangle { visible: parent.day === cal.today; anchors.centerIn: parent; width: 19; height: 19; radius: 7; color: Theme.accent }
-                        Label { anchors.centerIn: parent; visible: parent.day > 0; text: parent.day; font.pixelSize: 11; font.weight: parent.day === cal.today ? Font.Bold : Font.Normal; color: parent.day === cal.today ? "#101218" : Theme.fg }
+                        readonly property string day: S.add(cal.start, index)
+                        readonly property bool inMonth: Number(day.slice(5, 7)) === cal.first.getMonth() + 1
+                        readonly property bool now: day === win.today
+                        readonly property var l: inMonth ? win.planned(day) : []
+                        readonly property bool done: l.length > 0 && l.every(s => S.isDone(win.study, day, s.id))
+                        width: cal.cw; height: 34
+                        Rectangle { anchors.centerIn: parent; anchors.verticalCenterOffset: -3; width: 29; height: 29; radius: 14.5; color: c.now ? Theme.accent : dm.containsMouse && c.inMonth ? Theme.hover : "transparent" }
+                        Label { anchors.centerIn: parent; anchors.verticalCenterOffset: -3; text: Number(c.day.slice(8)); font.pixelSize: 14; font.weight: c.now ? Font.Bold : Font.Medium
+                                color: c.now ? "#101218" : Theme.fg; opacity: c.now ? 1 : !c.inMonth ? 0.25 : c.index % 7 > 4 ? 0.65 : 1 }
+                        Rectangle { visible: c.l.length > 0; anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 6 } width: 4; height: 4; radius: 2
+                                    color: c.now ? "#101218" : c.done ? Theme.green : S.num(c.day) < S.num(win.today) ? Theme.orange : Theme.accent }
+                        MouseArea { id: dm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                    onClicked: { if (c.inMonth) win.plan(c.day); else cal.shift += c.index < 7 ? -1 : 1; } }
                     }
                 }
             }
-        }
-
-        // ---- weather
-        Glass {
-            id: wx
-            y: Theme.tileH + Theme.gap; width: parent.width; height: Theme.weatherH; radius: 28
-            gx: column.x; gy: column.y + y; screenSize: win.scr
-            property var place: null
-            property var now: null
-            property string note: ""
-            property bool editing: false
-
-            function glyph(c, day) {
-                if (c <= 1) return day ? "\ue30d" : "\ue32b";
-                if (c === 2) return day ? "\ue302" : "\ue37e";
-                if (c === 3) return "\ue312";
-                if (c <= 48) return "\ue313";
-                if (c <= 57) return "\ue31b";
-                if (c <= 67 || (c >= 80 && c <= 82)) return "\ue318";
-                if (c <= 77 || c === 85 || c === 86) return "\ue31a";
-                return "\ue31d";
-            }
-            function words(c) {
-                if (c === 0) return "Clear"; if (c === 1) return "Mostly clear"; if (c === 2) return "Partly cloudy"; if (c === 3) return "Cloudy";
-                if (c <= 48) return "Fog"; if (c <= 57) return "Drizzle"; if (c <= 67) return "Rain"; if (c <= 77) return "Snow";
-                if (c <= 82) return "Showers"; if (c <= 86) return "Snow showers"; return "Thunderstorm";
-            }
-            function get(url, ok) {
-                const r = new XMLHttpRequest();
-                r.onreadystatechange = () => {
-                    if (r.readyState !== XMLHttpRequest.DONE) return;
-                    let j = null; try { j = JSON.parse(r.responseText); } catch (e) {}
-                    if (r.status === 200 && j) ok(j); else wx.note = "Weather is unavailable right now";
-                };
-                r.open("GET", url); r.send();
-            }
-            function find(city) {
-                note = "Looking up " + city + "…";
-                get("https://geocoding-api.open-meteo.com/v1/search?count=1&name=" + encodeURIComponent(city), j => {
-                    const p = j.results && j.results[0];
-                    if (!p) { note = "No place called " + city; return; }
-                    place = { name: p.name, lat: Math.round(p.latitude * 100) / 100, lon: Math.round(p.longitude * 100) / 100, unit: p.country_code === "US" ? "fahrenheit" : "celsius" };
-                    placeFile.setText(JSON.stringify(place, null, 2) + "\n");
-                    editing = false; now = null; refresh();
-                });
-            }
-            function refresh() {
-                if (!place) return;
-                get("https://api.open-meteo.com/v1/forecast?latitude=" + place.lat + "&longitude=" + place.lon + "&current=temperature_2m,weather_code,is_day&hourly=temperature_2m,weather_code,is_day&daily=temperature_2m_max,temperature_2m_min&forecast_days=2&timezone=auto&temperature_unit=" + (place.unit || "celsius"), j => {
-                    const from = j.hourly.time.findIndex(t => t > j.current.time), hours = [];
-                    for (let i = from; hours.length < 5 && i < j.hourly.time.length; i++)
-                        hours.push({ t: j.hourly.time[i].slice(11, 13), v: Math.round(j.hourly.temperature_2m[i]), c: j.hourly.weather_code[i], d: j.hourly.is_day[i] });
-                    now = { v: Math.round(j.current.temperature_2m), c: j.current.weather_code, d: j.current.is_day, hi: Math.round(j.daily.temperature_2m_max[0]), lo: Math.round(j.daily.temperature_2m_min[0]), hours: hours };
-                    note = "";
-                });
-            }
-            FileView {
-                id: placeFile
-                path: Theme.dataDir + "/weather.json"
-                printErrors: false
-                onLoaded: { try { const p = JSON.parse(text()); if (typeof p.lat === "number" && typeof p.lon === "number") { wx.place = p; wx.refresh(); } } catch (e) {} }
-            }
-            Timer { interval: wx.note ? 120000 : 1800000; running: wx.place !== null; repeat: true; onTriggered: wx.refresh() }
-
-            Item {
-                anchors.fill: parent; anchors.margins: 18
-                visible: wx.now !== null && !wx.editing
-                Label { id: city; text: wx.place ? wx.place.name : ""; font.weight: Font.DemiBold; font.pixelSize: 14; width: 200
-                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: wx.editing = true } }
-                Label { anchors.right: parent.right; text: wx.note || (wx.now ? wx.words(wx.now.c) + "   " + wx.now.lo + "° – " + wx.now.hi + "°" : ""); color: Theme.dim; font.pixelSize: 12 }
-                Row {
-                    y: 32; spacing: 12
-                    Text { text: wx.now ? wx.glyph(wx.now.c, wx.now.d) : ""; font.family: Theme.icons; font.pixelSize: 34; color: Theme.accent; anchors.verticalCenter: parent.verticalCenter }
-                    Label { text: wx.now ? wx.now.v + "°" : ""; font.family: Theme.display; font.pixelSize: 46; font.weight: Font.Medium }
-                }
-                Row {
-                    anchors.right: parent.right; y: 32; spacing: 5
-                    Repeater {
-                        model: wx.now ? wx.now.hours : []
-                        Column {
-                            required property var modelData
-                            width: 34; spacing: 5
-                            Label { width: parent.width; horizontalAlignment: Text.AlignHCenter; text: modelData.t; color: Theme.dim; font.pixelSize: 11 }
-                            Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; text: wx.glyph(modelData.c, modelData.d); font.family: Theme.icons; font.pixelSize: 17; color: Theme.fg }
-                            Label { width: parent.width; horizontalAlignment: Text.AlignHCenter; text: modelData.v + "°"; font.weight: Font.DemiBold; font.pixelSize: 12 }
-                        }
-                    }
-                }
-            }
-            Column {
-                anchors.centerIn: parent; width: parent.width - 48; spacing: 10
-                visible: wx.now === null || wx.editing
-                Label { anchors.horizontalCenter: parent.horizontalCenter; text: wx.note || (wx.place && !wx.editing ? "Loading weather…" : "Weather for which city?"); font.weight: Font.DemiBold }
-                Field { width: parent.width; visible: !wx.place || wx.editing; placeholder: "Type a city and press Enter"; onSubmitted: t => { if (t.trim()) wx.find(t.trim()); } onCancelled: wx.editing = false }
-                Label { anchors.horizontalCenter: parent.horizontalCenter; visible: !wx.place; text: "Sent to open-meteo.com only"; color: Theme.dim; font.pixelSize: 11 }
-            }
-        }
-
-        // ---- now playing
-        Glass {
-            y: Theme.tileH + Theme.weatherH + Theme.gap * 2; width: parent.width; height: Theme.mediaH; radius: 28
-            gx: column.x; gy: column.y + y; screenSize: win.scr
-            MediaRow { anchors.fill: parent; anchors.margins: 14 }
         }
     }
 }

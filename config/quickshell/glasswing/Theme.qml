@@ -33,10 +33,9 @@ Singleton {
     readonly property int colW: 372
     readonly property int gap: 12
     readonly property int tileH: 176
-    readonly property int weatherH: 148
-    readonly property int mediaH: 118
+    readonly property int calH: 296
     readonly property int studyH: 156
-    readonly property int studyY: colY + tileH + weatherH + mediaH + gap * 3
+    readonly property int studyY: colY + tileH + calH + gap * 2
 
     FileView {
         path: root.rice + "/theme/quickshell.json"

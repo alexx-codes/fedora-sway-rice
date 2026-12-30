@@ -19,8 +19,8 @@ function seed() {
         version: 1, start: "2027-01-04", goal: 390,
         tracks: {
             aws: { name: "AWS Architect", link: "https://skillbuilder.aws/" },
-            red: { name: "Hack The Box", link: "https://app.hackthebox.com/" },
-            blue: { name: "TryHackMe", link: "https://tryhackme.com/path/outline/soclevel1" },
+            red: { name: "Hack The Box", link: "https://academy.hackthebox.com/app/dashboard" },
+            blue: { name: "TryHackMe", link: "https://tryhackme.com/paths" },
             build: { name: "Project", link: "~/Python/Aws-scanner" }
         },
         week: [

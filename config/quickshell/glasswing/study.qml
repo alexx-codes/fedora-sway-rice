@@ -27,6 +27,10 @@ ShellRoot {
         target: "study"
         function toggle(): void { root.large = !root.large; }
         function open(): void { root.large = true; }
+        function day(date: string): void {
+            if (!S.isDate(date)) return;
+            root.large = true; panel.editing = false; panel.date = date;
+        }
         function edit(): void { root.large = true; panel.editing = true; }
     }
 

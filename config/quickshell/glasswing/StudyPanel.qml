@@ -38,7 +38,7 @@ PanelWindow {
             Column {
                 Label { text: win.editing ? "Edit your plan" : Qt.formatDate(new Date(win.date + "T12:00:00"), "dddd d MMMM"); font.family: Theme.display; font.pixelSize: 26; font.weight: Font.DemiBold }
                 Label { color: Theme.dim; font.pixelSize: 12
-                        text: win.editing ? "Changes save as you go. Past days keep their original plan." : "Week " + (S.weekIndex(win.store.d, win.date) + 1) + (S.num(win.store.today) < S.num(win.store.d.start) ? "  ·  your plan starts here" : win.date === win.store.today ? "  ·  today" : "") }
+                        text: win.editing ? "Changes save as you go. Past days keep their original plan." : S.num(win.date) < S.num(win.store.d.start) ? "Before your plan starts" : "Week " + (S.weekIndex(win.store.d, win.date) + 1) + (win.date === win.store.d.start ? "  ·  your plan starts here" : win.date === win.store.today ? "  ·  today" : "") }
             }
             Row {
                 anchors.right: parent.right; spacing: 8
