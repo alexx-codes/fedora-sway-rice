@@ -15,7 +15,8 @@
 * {
     font-family: "SF Pro Text", "SF Pro", "Inter", "JetBrainsMono Nerd Font Propo", "Symbols Nerd Font", sans-serif;
     font-feature-settings: "tnum";
-    font-size: 13px;
+    font-size: 16px;
+    font-weight: 700;
     min-height: 0;
     /* kills the default GTK focus ring on every module */
     border: none;
@@ -37,9 +38,9 @@ window#waybar.hidden { opacity: 0.0; }
     padding: 0 6px;
     color: white;
 }
-#custom-session { padding: 0 8px 0 14px; font-size: 15px; }
+#custom-session { padding: 0 8px 0 14px; font-size: 19px; }
 #custom-study, #custom-controls, #custom-notification {
-    font-size: 15px;
+    font-size: 19px;
     padding: 0 9px;
     margin: 3px 0;
     border-radius: 10px;
