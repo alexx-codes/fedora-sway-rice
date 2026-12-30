@@ -3,10 +3,8 @@
  * It is either the static Ashfall palette or a wallpaper-derived one; nothing
  * below cares which, because both define the same tokens.
  *
- * Floating islands. The bar is transparent and each group is a rounded pill
- * over the wallpaper, so the eye groups by shape rather than by reading a
- * flat run of glyphs. @pill is a translucent surface, not a flat one — the
- * wallpaper needs to show through for the islands to read as floating.
+ * One see-through strip: text sits on a light wash of the palette background,
+ * dark enough to read over a bright wallpaper. Modules have no surface.
  *
  * Color is still spent only where it carries meaning: warning, critical,
  * charging, failed units. Those rules are unchanged by the restyle, and are
@@ -15,7 +13,8 @@
 @import "theme.css";
 
 * {
-    font-family: "JetBrainsMono Nerd Font", "Symbols Nerd Font", monospace;
+    font-family: "Inter", "JetBrainsMono Nerd Font Propo", "Symbols Nerd Font", sans-serif;
+    font-feature-settings: "tnum";
     font-size: 13px;
     min-height: 0;
     /* kills the default GTK focus ring on every module */
@@ -24,45 +23,43 @@
 }
 
 window#waybar {
-    /* The islands are the surfaces; the bar itself must not paint one. */
-    background: transparent;
+    background: alpha(@bg, 0.42);
     color: @fg;
 }
 
 window#waybar.hidden { opacity: 0.0; }
 
-/* ---- the islands ------------------------------------------------------ */
-#link,
-#workspaces,
-#window,
-#sysload,
-#io,
-#controls,
-#time,
-#custom-notification {
-    background: @pill;
-    /* Larger than any plausible height, so the ends stay circular whatever
-     * the bar height ends up being. */
-    border-radius: 999px;
-    padding: 0 12px;
-    margin: 2px 0;
-    color: @fg-dim;
+/* ---- groups ----------------------------------------------------------- */
+#link, #sysload, #io, #time, #window, #custom-vpn,
+#custom-session, #custom-study, #custom-controls, #custom-notification {
+    background: transparent;
+    padding: 0 6px;
+    color: @fg;
 }
+#sysload { color: @fg-dim; }
+#custom-session { padding: 0 8px 0 14px; font-size: 15px; }
+#custom-study, #custom-controls, #custom-notification {
+    font-size: 15px;
+    padding: 0 9px;
+    margin: 3px 0;
+    border-radius: 10px;
+}
+#custom-session:hover { color: @accent; }
+#custom-study:hover, #custom-controls:hover, #custom-notification:hover { background: alpha(@fg, 0.16); }
+#time { padding-right: 12px; }
 
-/* Children sit inside their island: spacing only, no surface of their own. */
+/* Children: spacing only. */
 #link > widget,
 #media > widget,
 #sysload > widget,
 #io > widget,
-#controls > widget,
 #time > widget {
     background: transparent;
 }
 
-#bluetooth, #network,
+#bluetooth, #network, #custom-vpn,
 #cpu, #memory, #temperature, #disk,
 #pulseaudio, #battery,
-#power-profiles-daemon, #idle_inhibitor,
 #clock, #custom-media, #image {
     background: transparent;
     padding: 0 6px;
@@ -76,6 +73,12 @@ window#waybar.hidden { opacity: 0.0; }
 #bluetooth.off { color: @muted; }
 #network { color: @accent; }
 #network.disconnected { color: @orange; }
+
+/* VPN: connected is the accent status light, connecting is yellow, and
+ * not-connected is orange so an open tunnel is hard to miss. */
+#custom-vpn.connected { color: @accent; }
+#custom-vpn.connecting { color: @yellow; }
+#custom-vpn.disconnected { color: @orange; }
 
 /* network#speed is a SECOND instance of the same module, so it matches
  * #network above and would inherit the status-light accent. It is a readout,
@@ -103,12 +106,10 @@ window#waybar.hidden { opacity: 0.0; }
     text-shadow: none;
 }
 
-/* The focused workspace is a filled light disc with dark text — the single
- * highest-contrast thing on the bar, because it is the one piece of state
- * you look for without thinking. */
+/* The focused workspace is the one filled shape on the strip. */
 #workspaces button.focused,
 #workspaces button.visible {
-    background: @fg;
+    background: alpha(@fg, 0.88);
     color: @bg;
     font-weight: bold;
 }
@@ -129,18 +130,8 @@ window#waybar.empty #window {
 }
 
 /* ---- centre ----------------------------------------------------------- */
-/* The media island vanishes entirely with no player — no art, no text, and
- * (this is the part that kept going wrong) no leftover surface. Earlier the
- * pill was split across the two children, each rounded on its outer edge.
- * But waybar keeps the image widget alive with an empty pixbuf when nothing
- * plays: a 0-content box with `background: @pill` and a rounded edge still
- * paints a 1px sliver, and it sat dead centre of the bar.
- *
- * Fix: #custom-media carries the whole stadium on its own and is the only
- * thing with a surface. #image is transparent — when idle it paints nothing
- * at all; when playing it tucks into the pill's left end via a negative
- * margin so the art still reads as inset in the island. follow-media.sh
- * prints {"text":""} with no player, so #custom-media collapses on its own. */
+/* With no player waybar keeps an empty image widget alive, so nothing here may
+ * paint a surface; follow-media.sh prints {"text":""} and the text collapses. */
 #media {
     background: transparent;
     padding: 0;
@@ -158,9 +149,8 @@ window#waybar.empty #window {
 }
 
 #custom-media {
-    background: @pill;
-    border-radius: 999px;
-    padding: 0 14px 0 16px;
+    background: transparent;
+    padding: 0 14px 0 20px;
     color: @fg;
 }
 #custom-media.paused { color: @muted; }
@@ -173,22 +163,11 @@ window#waybar.empty #window {
 }
 
 /* ---- right ------------------------------------------------------------ */
-#custom-notification {
-    /* Equal padding on a single glyph is what makes this render as a circle
-     * rather than a stadium. */
-    padding: 0 11px;
-    color: @fg-dim;
-}
-#custom-notification:hover { color: @fg; }
-
 #clock { color: @fg; }
 #clock.date { color: @fg-dim; }
 #clock.time { font-weight: bold; }
 
 /* Meaningful color only — these are the things worth interrupting for. */
-#idle_inhibitor.activated { color: @accent2; }
-#power-profiles-daemon.performance { color: @orange; }
-#power-profiles-daemon.power-saver { color: @green; }
 
 #cpu.warning, #memory.warning, #disk.warning, #battery.warning {
     color: @orange;

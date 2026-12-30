@@ -17,6 +17,8 @@ Launching apps	$mod+Shift+s	-	exec ~/.config/rice/scripts/launch.sh rice-setting
 Launching apps	$mod+e	-	exec ~/.config/rice/scripts/launch.sh kitty -e yazi	Open the file manager (yazi, in kitty)
 Launching apps	$mod+p	-	exec ~/.config/rice/scripts/clipboard-pick.sh	Clipboard history picker (cliphist via rofi)
 Launching apps	$mod+n	-	exec ~/.config/rice/scripts/notify-panel.sh	Toggle the notification / control center panel
+Launching apps	$mod+d	-	exec ~/.config/rice/scripts/glasswing.sh study	Open / close the study plan
+Launching apps	$mod+c	-	exec ~/.config/rice/scripts/glasswing.sh controls	Open / close quick controls (Wi-Fi, VPN, volume, brightness, ...)
 Window management	$mod+q	-	kill	Close the focused window
 Window management	$mod+Shift+q	-	kill	Close the focused window (same thing; the i3 habit still works)
 Window management	$mod+f	-	fullscreen toggle	Toggle fullscreen for the focused window

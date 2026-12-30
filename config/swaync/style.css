@@ -4,7 +4,7 @@
 @import "theme.css";
 
 * {
-    font-family: "JetBrainsMono Nerd Font", sans-serif;
+    font-family: "Inter", "JetBrainsMono Nerd Font", sans-serif;
     font-size: 13px;
 }
 
@@ -13,9 +13,9 @@
 }
 
 .notification {
-    background: alpha(@bg-alt, 0.97);
-    border: 1px solid @border;
-    border-radius: 12px;
+    background: alpha(@bg, 0.82);
+    border: 1px solid alpha(@fg, 0.22);
+    border-radius: 22px;
     margin: 6px;
     padding: 0;
 }
@@ -44,15 +44,15 @@
 }
 
 .control-center {
-    background: alpha(@bg, 0.96);
-    border: 1px solid @border;
-    border-radius: 14px;
-    padding: 8px;
+    background: alpha(@bg, 0.82);
+    border: 1px solid alpha(@fg, 0.22);
+    border-radius: 28px;
+    padding: 12px;
 }
 
 .control-center .notification-row .notification-background {
-    background: @bg-alt;
-    border-radius: 12px;
+    background: alpha(@fg, 0.08);
+    border-radius: 18px;
 }
 
 .widget-title {
@@ -84,7 +84,7 @@
 }
 
 .widget-mpris .widget-mpris-player {
-    background: @bg-alt;
-    border-radius: 12px;
+    background: alpha(@fg, 0.08);
+    border-radius: 18px;
     color: @fg;
 }

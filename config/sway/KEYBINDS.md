@@ -49,6 +49,8 @@
 | `$mod+e` | Open the file manager (yazi, in kitty) |
 | `$mod+p` | Clipboard history picker (cliphist via rofi) |
 | `$mod+n` | Toggle the notification / control center panel |
+| `$mod+d` | Open / close the study plan |
+| `$mod+c` | Open / close quick controls (Wi-Fi, VPN, volume, brightness, ...) |
 
 ## Media & brightness
 

@@ -1,0 +1,16 @@
+# Glasswing study planner. The two Glasswing units are separate
+# processes on purpose: a crash in one leaves the other running.
+[Unit]
+Description=Glasswing study planner
+PartOf=graphical-session.target
+After=graphical-session.target
+OnFailure=notify-failure@%n.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/qs -p %h/.config/quickshell/glasswing/study.qml
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=sway-session.target

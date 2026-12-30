@@ -1,0 +1,72 @@
+pragma Singleton
+// Shared look, paths and helpers for both Glasswing processes.
+import QtQuick
+import Quickshell
+import Quickshell.Io
+
+Singleton {
+    id: root
+    readonly property string home: Quickshell.env("HOME")
+    readonly property string rice: home + "/.config/rice"
+    readonly property string scripts: rice + "/scripts/"
+    readonly property string dataDir: Quickshell.env("GLASSWING_DATA") || home + "/.local/share/glasswing"
+
+    // ---- colours: the rice palette, so the theme switcher keeps working
+    property var pal: ({})
+    function col(n, f) { return pal[n] || f; }
+    readonly property color bg: col("bg", "#14161c")
+    readonly property color fg: "#f6f7fb"
+    readonly property color dim: Qt.rgba(0.96, 0.97, 1, 0.72)
+    readonly property color faint: Qt.rgba(1, 1, 1, 0.14)
+    readonly property color hover: Qt.rgba(1, 1, 1, 0.22)
+    readonly property color accent: col("accent", "#aec6ff")
+    readonly property color green: col("green", "#9ece6a")
+    readonly property color orange: col("orange", "#ff9e64")
+    readonly property color red: col("red", "#f7768e")
+    readonly property string font: "Inter"
+    readonly property string display: "Inter Display"
+    readonly property string icons: "JetBrainsMono Nerd Font"
+
+    // ---- widget column (shell.qml and study.qml each draw part of it)
+    readonly property int colX: 28
+    readonly property int colY: 54
+    readonly property int colW: 372
+    readonly property int gap: 12
+    readonly property int tileH: 176
+    readonly property int weatherH: 148
+    readonly property int mediaH: 118
+    readonly property int studyH: 156
+    readonly property int studyY: colY + tileH + weatherH + mediaH + gap * 3
+
+    FileView {
+        path: root.rice + "/theme/quickshell.json"
+        watchChanges: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoaded: {
+            try { root.pal = JSON.parse(text()).colors || {}; } catch (e) { console.warn("theme:", e); }
+            findWall.running = true;
+        }
+    }
+
+    // ---- wallpaper: follow the `current` symlink the rice already repoints
+    property string wallpaper: Quickshell.env("GLASSWING_WALL") || ""
+    Process {
+        id: findWall
+        running: !Quickshell.env("GLASSWING_WALL")
+        command: ["readlink", "-f", root.rice + "/wallpapers/current"]
+        stdout: StdioCollector { onStreamFinished: if (text.trim() && !Quickshell.env("GLASSWING_WALL")) root.wallpaper = text.trim() }
+    }
+    Process {
+        running: true
+        command: ["inotifywait", "-mq", "-e", "create,moved_to", "--format", "%f", root.rice + "/wallpapers"]
+        stdout: SplitParser { onRead: name => { if (name === "current") findWall.running = true; } }
+    }
+
+    // Start a program in its own scope: a child of this service would be
+    // killed whenever the service restarts. argv only, never a shell string.
+    function launch(argv) {
+        if (argv && argv.length)
+            Quickshell.execDetached(["systemd-run", "--user", "--scope", "--quiet", "--collect", "--slice=app.slice", "--"].concat(argv));
+    }
+}

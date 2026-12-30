@@ -45,6 +45,8 @@ wireplumber	deps	wpctl	volume.sh — WITHOUT THIS EVERY VOLUME KEY SILENTLY FAIL
 pipewire	deps	-	Audio server wpctl controls
 pipewire-pulseaudio	deps	-	PulseAudio compatibility for pavucontrol
 brightnessctl	deps	brightnessctl	brightness.sh — also needs `video` group membership
+inotify-tools	deps	inotifywait	Glasswing follows wallpaper changes without polling
+rsms-inter-fonts	deps	-	Interface font for Glasswing and the top bar
 playerctl	deps	playerctl	Media play/pause/next/prev keys
 NetworkManager-tui	deps	nmtui	waybar network module right-click (full TUI; connect-wifi.sh is the left-click picker)
 network-manager-applet	optional	nm-applet	Network tray icon — currently unused, waybar's tray was dropped from the redesigned bar
