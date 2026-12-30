@@ -62,20 +62,52 @@ PanelWindow {
 
         // ---- clock
         Tile {
-            id: clockW
             key: "clock"
-            wash: Qt.alpha(Theme.accent, 0.30)
             onTapped: { win.hands = !win.hands; win.keep(); }
-            Column {
-                anchors.centerIn: parent; spacing: 0
+            // Tick ring and stretched digits from MacShell's ClockWidget, one step a second
+            // instead of 30 frames a second.
+            id: clockW
+            readonly property real u: width / 158
+            SystemClock { id: secs; precision: SystemClock.Seconds }
+            readonly property var tickGeo: {
+                const W = width, H = height, inset = 9 * u, L = 5.6 * u, out = [];
+                const hw = W / 2 - inset, hh = H / 2 - inset, cr = Math.max(4 * u, 38 - inset), cx = hw - cr, cy = hh - cr;
+                for (let i = 0; i < 60; i++) {
+                    const th = i * Math.PI / 30, dx = Math.sin(th), dy = -Math.cos(th), ax = Math.abs(dx), ay = Math.abs(dy);
+                    let t = Math.min(ax > 1e-9 ? hw / ax : 1e9, ay > 1e-9 ? hh / ay : 1e9), px = ax * t, py = ay * t;
+                    if (px > cx && py > cy) {        // rounded corner: meet the corner circle instead
+                        const b = ax * cx + ay * cy, c = cx * cx + cy * cy - cr * cr;
+                        t = b + Math.sqrt(Math.max(0, b * b - c)); px = ax * t; py = ay * t;
+                    }
+                    out.push({ x: W / 2 + (dx < 0 ? -px : px) - dx * L / 2, y: H / 2 + (dy < 0 ? -py : py) - dy * L / 2, a: Math.atan2(dx, -dy) * 180 / Math.PI });
+                }
+                return out;
+            }
+            Repeater {
+                model: 60
+                Rectangle {
+                    required property int index
+                    readonly property var tick: clockW.tickGeo[index]
+                    readonly property bool past: index <= secs.seconds
+                    width: 1.7 * clockW.u; height: 5.6 * clockW.u; radius: width / 2
+                    x: tick.x - width / 2; y: tick.y - height / 2; rotation: tick.a
+                    color: index === secs.seconds ? Theme.accent : "white"
+                    opacity: index === secs.seconds ? 1 : past ? 0.36 + 0.52 * index / Math.max(1, secs.seconds) : 0.22
+                }
+            }
+            Label { anchors.horizontalCenter: parent.horizontalCenter; y: 0.20 * parent.height - height / 2; visible: !win.hands
+                    text: Qt.formatDateTime(clock.date, "t"); color: Theme.dim; font.pixelSize: 11.5 * clockW.u; font.weight: Font.Bold; font.letterSpacing: 0.4 * clockW.u }
+            Label {
+                id: digits
+                anchors.centerIn: parent
                 opacity: win.hands ? 0 : 1
                 Behavior on opacity { NumberAnimation { duration: 180 } }
-                Label { anchors.horizontalCenter: parent.horizontalCenter; text: Qt.formatDateTime(clock.date, "HH:mm"); font.family: Theme.display; font.pixelSize: 68; font.weight: Font.Bold; font.letterSpacing: -1.5 }
-                Item { width: 1; height: 8 }
-                Rectangle {                // how much of the day has gone
-                    anchors.horizontalCenter: parent.horizontalCenter; width: 130; height: 6; radius: 3; color: Qt.rgba(1, 1, 1, 0.25)
-                    Rectangle { height: 6; radius: 3; width: Math.max(6, parent.width * (clock.hours * 60 + clock.minutes) / 1440); color: Theme.accent }
-                }
+                width: (parent.width - 44 * clockW.u) / 0.94; height: 80 * clockW.u
+                horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                text: Qt.formatDateTime(clock.date, "HH:mm")
+                font.family: Theme.display; font.weight: Font.DemiBold; font.pixelSize: 64 * clockW.u; font.letterSpacing: -1.6 * clockW.u
+                fontSizeMode: Text.Fit; minimumPixelSize: 10
+                transform: Scale { origin.x: digits.width / 2; origin.y: digits.height / 2; xScale: 0.94; yScale: 1.30 }
             }
             Canvas {
                 anchors.fill: parent; anchors.margins: 14
@@ -88,15 +120,9 @@ PanelWindow {
                 onPaint: {
                     const x = getContext("2d"), m = width / 2;
                     x.reset(); x.translate(m, m); x.lineCap = "round";
-                    for (let i = 0; i < 12; i++) {
-                        const big = i % 3 === 0;
-                        x.save(); x.rotate(i * Math.PI / 6);
-                        x.strokeStyle = big ? "rgba(255,255,255,0.95)" : "rgba(255,255,255,0.4)"; x.lineWidth = big ? 4 : 2.5;
-                        x.beginPath(); x.moveTo(0, -m + 4); x.lineTo(0, -m + (big ? 14 : 10)); x.stroke(); x.restore();
-                    }
                     const hand = (a, len, w, col) => { x.save(); x.rotate(a); x.strokeStyle = col; x.lineWidth = w; x.beginPath(); x.moveTo(0, 0); x.lineTo(0, -len); x.stroke(); x.restore(); };
-                    hand(mins / 720 * 2 * Math.PI, m * 0.48, 7, "#f6f7fb");
-                    hand((mins % 60) / 60 * 2 * Math.PI, m * 0.74, 5, c);
+                    hand(mins / 720 * 2 * Math.PI, m * 0.46, 7, "#f6f7fb");
+                    hand((mins % 60) / 60 * 2 * Math.PI, m * 0.70, 5, c);
                     x.fillStyle = "#f6f7fb"; x.beginPath(); x.arc(0, 0, 5.5, 0, 2 * Math.PI); x.fill();
                 }
             }
@@ -107,17 +133,16 @@ PanelWindow {
             id: dateW
             key: "date"
             homeX: Theme.colX + width + Theme.gap
-            wash: Qt.alpha(todo.length ? Theme.subject(todo[0].track) : Theme.cyan, 0.32)
             onTapped: win.plan(before ? win.study.start : win.today)
             readonly property var todo: win.planned(win.today)
             readonly property bool before: win.study !== null && S.num(win.today) < S.num(win.study.start)
             Column {
-                x: 22; y: 20; width: parent.width - 40; spacing: -4
-                Label { text: Qt.formatDateTime(clock.date, "dddd"); font.weight: Font.Bold; font.pixelSize: 19 }
-                Label { text: clock.date.getDate(); font.family: Theme.display; font.pixelSize: 76; font.weight: Font.Bold; font.letterSpacing: -2 }
+                x: 20; y: 18; width: parent.width - 36; spacing: -4     // from MacShell's CalendarWidget
+                Label { text: Qt.formatDateTime(clock.date, "dddd").toUpperCase(); color: Theme.accent; font.weight: Font.Bold; font.pixelSize: 17 }
+                Label { text: clock.date.getDate(); font.family: Theme.display; font.pixelSize: 78; font.weight: Font.DemiBold; font.letterSpacing: -2 }
             }
             Label {
-                x: 22; anchors.bottom: parent.bottom; anchors.bottomMargin: 20; width: parent.width - 40
+                x: 20; anchors.bottom: parent.bottom; anchors.bottomMargin: 18; width: parent.width - 36
                 color: Theme.dim; font.pixelSize: 15; font.weight: Font.DemiBold
                 text: parent.before ? "Plan starts " + Qt.formatDate(new Date(win.study.start + "T12:00:00"), "d MMM")
                     : parent.todo.length ? win.study.tracks[parent.todo[0].track].name + (parent.todo.length > 1 ? " +" + (parent.todo.length - 1) : "") : "No study today"
@@ -135,7 +160,6 @@ PanelWindow {
             id: cal
             anchors.fill: parent; radius: 38
             gx: calW.x; gy: calW.y; screenSize: win.scr
-            wash: Qt.alpha(Theme.accent, 0.18)
             property int shift: 0                                    // months away from today
             readonly property date first: new Date(clock.date.getFullYear(), clock.date.getMonth() + shift, 1)
             readonly property string start: S.monday(S.iso(first))
@@ -144,9 +168,12 @@ PanelWindow {
             WheelHandler { property real sum: 0; acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
                 onWheel: e => { sum += e.angleDelta.y; if (Math.abs(sum) >= 120) { cal.shift += sum > 0 ? -1 : 1; sum = 0; } } }
 
-            Label {
-                x: 24; y: 20; text: Qt.formatDate(cal.first, cal.first.getFullYear() === clock.date.getFullYear() ? "MMMM" : "MMMM yyyy"); font.pixelSize: 21; font.weight: Font.Bold
-                MouseArea { id: back; anchors.fill: parent; anchors.margins: -6; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: cal.shift = 0 }
+            // Header, hairline and grid proportions from MacShell's large CalendarWidget
+            Row {
+                x: 20; y: 14; spacing: 8
+                Label { text: Qt.formatDate(cal.first, "MMMM"); color: Theme.accent; font.pixelSize: 26; font.weight: Font.DemiBold }
+                Label { text: cal.first.getFullYear(); color: Theme.dim; opacity: 0.75; font.pixelSize: 26; font.weight: Font.DemiBold }
+                TapHandler { onTapped: cal.shift = 0 }
             }
             Row {
                 anchors { right: parent.right; rightMargin: 18 } y: 16; spacing: 6
@@ -154,16 +181,14 @@ PanelWindow {
                 Btn { size: 28; icon: "\uf053"; onClicked: cal.shift-- }
                 Btn { size: 28; icon: "\uf054"; onClicked: cal.shift++ }
             }
-            // the week you are in
-            Rectangle { visible: cal.shift === 0; x: 14; width: parent.width - 28; height: 38; radius: 19; color: Qt.rgba(1, 1, 1, 0.13)
-                        y: 85 + 40 * Math.floor((S.num(win.today) - S.num(cal.start)) / 7) }
+            Rectangle { x: 20; y: 83; width: parent.width - 40; height: 1; color: Qt.rgba(1, 1, 1, 0.16) }
             Row {
-                x: 18; y: 62
+                x: 18; y: 59
                 Repeater { model: ["M", "T", "W", "T", "F", "S", "S"]
                     Label { required property string modelData; required property int index; width: cal.cw; horizontalAlignment: Text.AlignHCenter; text: modelData; color: Theme.dim; opacity: index > 4 ? 0.85 : 1; font.pixelSize: 13; font.weight: Font.Bold } }
             }
             Grid {
-                x: 18; y: 86; columns: 7
+                x: 18; y: 88; columns: 7
                 Repeater {
                     model: 42
                     Item {
@@ -201,7 +226,7 @@ PanelWindow {
             width: Theme.colW; height: Theme.notesH
             grip: noteHead                 // dragging in the text selects it instead
             onMoved: (k, x, y) => spots.put(k, x, y)
-            Glass { anchors.fill: parent; radius: 38; gx: noteW.x; gy: noteW.y; screenSize: win.scr; wash: Qt.alpha(Theme.yellow, 0.36) }
+            Glass { anchors.fill: parent; radius: 38; gx: noteW.x; gy: noteW.y; screenSize: win.scr }
             MouseArea { id: noteHead; width: parent.width; height: 50; hoverEnabled: true; cursorShape: noteW.dragging ? Qt.ClosedHandCursor : Qt.OpenHandCursor; onClicked: note.forceActiveFocus() }
             Label { x: 24; y: 18; text: "Notes"; font.pixelSize: 19; font.weight: Font.Bold }
             Label { anchors { right: parent.right; rightMargin: 24 } y: 22; color: Theme.dim; font.pixelSize: 13; font.weight: Font.Medium; text: noteFile.bad ? "Can't save" : wait.running ? "Saving…" : note.activeFocus ? "Saved" : "" }

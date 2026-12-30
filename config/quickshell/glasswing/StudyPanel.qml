@@ -26,7 +26,7 @@ PanelWindow {
         id: pane
         anchors.centerIn: parent
         width: Math.min(900, win.width - 60); height: Math.min(700, win.height - 140)
-        radius: 36; strength: 0.5; bend: 44
+        radius: 36; strength: 0.5; blur: 16; liquid: 1.3
         gx: x; gy: y; screenSize: Qt.size(win.width, win.height)
         MouseArea { anchors.fill: parent; onClicked: keys.forceActiveFocus() }
         Item { id: keys; focus: true; Keys.onEscapePressed: win.editing ? win.editing = false : win.dismissed() }

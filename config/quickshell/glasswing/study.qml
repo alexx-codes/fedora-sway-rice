@@ -59,7 +59,7 @@ ShellRoot {
             readonly property var next: list.find(s => !S.isDone(store.d, date, s.id) && !S.isSkipped(store.d, date, s.id)) || null
             readonly property color tone: next ? Theme.subject(next.track) : Theme.green
             readonly property int mins: S.weekMinutes(store.d, date)
-            Glass { anchors.fill: parent; radius: 38; gx: card.x; gy: card.y; screenSize: small.scr; wash: Qt.alpha(card.tone, 0.34) }
+            Glass { anchors.fill: parent; radius: 38; gx: card.x; gy: card.y; screenSize: small.scr }
             MouseArea { anchors.fill: parent; cursorShape: card.dragging ? Qt.ClosedHandCursor : Qt.PointingHandCursor; onClicked: root.large = true }
             Rectangle {
                 id: badge

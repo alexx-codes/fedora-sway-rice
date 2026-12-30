@@ -24,7 +24,8 @@
 }
 
 window#waybar {
-    background: transparent;
+    /* MacShell's "feather": no strip, just a fade that is gone by the bottom edge. */
+    background: linear-gradient(to bottom, rgba(0, 0, 0, 0.30), rgba(0, 0, 0, 0.18) 40%, rgba(0, 0, 0, 0.06) 75%, rgba(0, 0, 0, 0));
     color: white;
     /* No strip behind the text, so the shadow alone has to carry it over a bright sky. */
     text-shadow: 0 0 2px rgba(0, 0, 0, 0.75), 0 1px 4px rgba(0, 0, 0, 0.7), 0 0 9px rgba(0, 0, 0, 0.5);
@@ -43,12 +44,12 @@ window#waybar.hidden { opacity: 0.0; }
 #custom-study, #custom-controls, #custom-notification {
     font-size: 18px;
     padding: 0 10px;
-    margin: 3px 0;
-    border-radius: 10px;
+    margin: 4px 0;
+    border-radius: 6px;
 }
 #custom-session:hover { color: @accent; }
-#custom-study:hover, #custom-controls:hover, #custom-notification:hover { background: alpha(@fg, 0.16); }
-#window { padding: 0 10px; }
+#custom-study:hover, #custom-controls:hover, #custom-notification:hover { background: rgba(255, 255, 255, 0.14); }
+#window { padding: 0 10px; font-weight: 600; }      /* the app you are in stands out */
 #time { padding-right: 6px; }
 
 /* Children: spacing only. */
@@ -91,27 +92,27 @@ window#waybar.hidden { opacity: 0.0; }
 
 #workspaces button {
     background: transparent;
-    border-radius: 999px;
+    border-radius: 6px;
     padding: 0 9px;
-    margin: 3px 1px;
-    color: white;
+    margin: 4px 1px;
+    color: rgba(255, 255, 255, 0.70);
     /* GTK draws a subtle inset on buttons by default; flatten it. */
     box-shadow: none;
     text-shadow: none;
 }
 
 #workspaces button:hover {
-    background: @bg-hl;
-    color: @fg;
+    background: rgba(255, 255, 255, 0.14);
+    color: white;
     box-shadow: none;
     text-shadow: none;
 }
 
-/* The focused workspace is the one filled shape on the strip. */
+/* The focused workspace gets the same soft pill as a hover (from MacShell). */
 #workspaces button.focused,
 #workspaces button.visible {
-    background: alpha(@fg, 0.88);
-    color: @bg;
+    background: rgba(255, 255, 255, 0.20);
+    color: white;
     font-weight: 600;
 }
 
