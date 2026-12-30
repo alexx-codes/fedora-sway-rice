@@ -6,18 +6,21 @@
 # (systemd/swayidle.service), the lid handler (lid.sh) and the power menu
 # (powermenu.sh). Change the locker in one place, not six.
 #
-# Preferred locker: hyprlock (Catppuccin Mocha, config/hypr/hyprlock.conf) —
-# blurred wallpaper + clock/date the reference design needs. It is only in the
-# dtutila/hyprland COPR, which can lag a new Fedora, so swaylock stays installed
-# as the fallback: still locks, just without the blur/clock. Both speak
-# ext-session-lock-v1 and work under Sway.
+# Lockers, in order: the Glasswing lock screen (Quickshell,
+# config/quickshell/glasswing/lock.qml), then hyprlock, then swaylock. All speak
+# ext-session-lock-v1. If one never covers the screen, or dies without a
+# successful unlock, the next one takes over. The compositor keeps the session
+# locked in between, so a crash never exposes the desktop.
+#
+# Stuck on a broken lock screen? Ctrl+Alt+F3, log in, `pkill -f glasswing/lock.qml`:
+# hyprlock takes its place.
 #
 #   (no args)     lock now, foreground until unlocked. Right for a keybind and
 #                 for swayidle's idle `timeout`.
 #   --pre-sleep   start the locker, wait for it to grab the screen, then return
 #                 so systemd can keep suspending. Used by swayidle's
-#                 `before-sleep`: hyprlock has no daemonize, so a foreground
-#                 call there would block the suspend until you unlocked.
+#                 `before-sleep`: a foreground call there would block the
+#                 suspend until you unlocked.
 #
 # Guard rails, because a lock that silently does nothing is how you walk away
 # from an unlocked laptop:
@@ -28,41 +31,77 @@
 set -u
 . "$(dirname "$0")/lib-notify.sh"
 
-# Already up? (either locker)
-if pidof hyprlock >/dev/null 2>&1 || pidof swaylock >/dev/null 2>&1; then
-    exit 0
+glass="${GLASSWING_DIR:-$HOME/.config/quickshell/glasswing}/lock.qml"
+run="${XDG_RUNTIME_DIR:?}/glasswing-lock-${WAYLAND_DISPLAY:-none}"
+state="$run.state"          # "locked" once the compositor confirms, "unlocked" after a good login
+
+is() { [ "$(cat "$state" 2>/dev/null)" = "$1" ]; }
+
+# Wait up to $1 tenths of a second for the screen to be covered; $2 is the locker's pid.
+covered() {
+    local i
+    for ((i = 0; i < $1; i++)); do
+        is locked && return 0
+        [ -z "${2:-}" ] || kill -0 "$2" 2>/dev/null || return 1
+        sleep 0.1
+    done
+    return 1
+}
+
+# Runs lockers one after another until one of them ends in a real unlock.
+supervise() {
+    exec 9>"$run.lock"
+    flock -n 9 || return 0                    # somebody is already on it
+    rm -f "$state"
+    if command -v qs >/dev/null 2>&1 && [ -f "$glass" ]; then
+        qs -p "$glass" >/dev/null 2>&1 &
+        local pid=$!
+        if covered 25 "$pid"; then
+            wait "$pid"
+            is unlocked && return 0
+        else
+            is unlocked && return 0
+            kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+        fi
+    fi
+    local l
+    for l in hyprlock swaylock; do
+        command -v "$l" >/dev/null 2>&1 || continue
+        "$l" >/dev/null 2>&1 &
+        local pid=$!
+        sleep 0.4
+        kill -0 "$pid" 2>/dev/null && echo locked >"$state"
+        wait "$pid" && { echo unlocked >"$state"; return 0; }
+    done
+    rm -f "$state"
+    notify_fail "Screen lock failed" "No screen locker could start. Your screen is NOT locked."
+    return 127
+}
+
+if [ "${1:-}" = "--supervise" ]; then
+    supervise
+    exit
 fi
 
-locker=""
-if command -v hyprlock >/dev/null 2>&1; then
-    locker=hyprlock
-elif command -v swaylock >/dev/null 2>&1; then
-    locker=swaylock
-else
-    notify_fail "Screen lock failed: no locker installed" \
-        "Install hyprlock: sudo dnf copr enable dtutila/hyprland && sudo dnf install hyprlock (or: sudo dnf install swaylock)"
-    exit 127
+# Already up, started by hand?
+if [ "${1:-}" != "--pre-sleep" ] || ! is locked; then
+    if pidof hyprlock >/dev/null 2>&1 || pidof swaylock >/dev/null 2>&1; then
+        exit 0
+    fi
+fi
+
+# Its own scope: restarting swayidle or the desktop must not kill the locker.
+cmd=("$(readlink -f "$0")" --supervise)
+if systemd-run --user --scope --collect --quiet true 2>/dev/null; then
+    cmd=(systemd-run --user --scope --collect --quiet -- "${cmd[@]}")
 fi
 
 if [ "${1:-}" = "--pre-sleep" ]; then
-    case "$locker" in
-        swaylock)
-            # -f daemonizes only after the lock surface is up.
-            exec swaylock -f
-            ;;
-        hyprlock)
-            hyprlock &
-            for _ in $(seq 1 20); do
-                pidof hyprlock >/dev/null 2>&1 && break
-                sleep 0.1
-            done
-            sleep 0.3
-            ;;
-    esac
-    exit 0
+    # Free lock file means nobody is locking right now, so an old state is stale.
+    (exec 9>"$run.lock"; flock -n 9 && rm -f "$state")
+    setsid "${cmd[@]}" >/dev/null 2>&1 9>&- &
+    covered 45 && exit 0                      # logind gives us 5 seconds
+    notify_fail "Screen lock failed" "The screen could not be locked before sleep."
+    exit 1
 fi
-
-case "$locker" in
-    swaylock) exec swaylock -f ;;
-    hyprlock) exec hyprlock ;;
-esac
+exec "${cmd[@]}"
