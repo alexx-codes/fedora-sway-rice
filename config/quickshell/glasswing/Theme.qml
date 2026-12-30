@@ -34,11 +34,11 @@ Singleton {
     // ---- widget column (shell.qml and study.qml each draw part of it)
     readonly property int colX: 28
     readonly property int colY: 54
-    readonly property int colW: 372
+    readonly property int colW: 428
     readonly property int gap: 12
-    readonly property int tileH: 176
-    readonly property int calH: 296
-    readonly property int studyH: 156
+    readonly property int tileH: 204
+    readonly property int calH: 344
+    readonly property int studyH: 184
     readonly property int studyY: colY + tileH + calH + gap * 2
 
     FileView {

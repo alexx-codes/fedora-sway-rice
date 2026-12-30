@@ -68,8 +68,8 @@ PanelWindow {
                 anchors.centerIn: parent; spacing: 0
                 opacity: win.hands ? 0 : 1
                 Behavior on opacity { NumberAnimation { duration: 180 } }
-                Label { anchors.horizontalCenter: parent.horizontalCenter; text: win.h12 ? Qt.formatDateTime(clock.date, "h:mm AP").split(" ")[0] : Qt.formatDateTime(clock.date, "HH:mm"); font.family: Theme.display; font.pixelSize: 58; font.weight: Font.DemiBold; font.letterSpacing: -1.5 }
-                Label { anchors.horizontalCenter: parent.horizontalCenter; visible: win.h12; text: Qt.formatDateTime(clock.date, "AP"); color: Theme.dim; font.weight: Font.DemiBold }
+                Label { anchors.horizontalCenter: parent.horizontalCenter; text: win.h12 ? Qt.formatDateTime(clock.date, "h:mm AP").split(" ")[0] : Qt.formatDateTime(clock.date, "HH:mm"); font.family: Theme.display; font.pixelSize: 68; font.weight: Font.Bold; font.letterSpacing: -1.5 }
+                Label { anchors.horizontalCenter: parent.horizontalCenter; visible: win.h12; text: Qt.formatDateTime(clock.date, "AP"); color: Theme.dim; font.weight: Font.Bold; font.pixelSize: 16 }
             }
             Canvas {
                 anchors.fill: parent; anchors.margins: 14
@@ -104,12 +104,12 @@ PanelWindow {
             readonly property bool before: win.study !== null && S.num(win.today) < S.num(win.study.start)
             Column {
                 x: 22; y: 20; width: parent.width - 40; spacing: -4
-                Label { text: Qt.formatDateTime(clock.date, "dddd"); font.weight: Font.Bold; font.pixelSize: 15 }
-                Label { text: clock.date.getDate(); font.family: Theme.display; font.pixelSize: 64; font.weight: Font.Medium; font.letterSpacing: -2 }
+                Label { text: Qt.formatDateTime(clock.date, "dddd"); font.weight: Font.Bold; font.pixelSize: 19 }
+                Label { text: clock.date.getDate(); font.family: Theme.display; font.pixelSize: 76; font.weight: Font.Bold; font.letterSpacing: -2 }
             }
             Label {
                 x: 22; anchors.bottom: parent.bottom; anchors.bottomMargin: 20; width: parent.width - 40
-                color: Theme.dim; font.pixelSize: 12; font.weight: Font.Medium
+                color: Theme.dim; font.pixelSize: 15; font.weight: Font.DemiBold
                 text: parent.before ? "Plan starts " + Qt.formatDate(new Date(win.study.start + "T12:00:00"), "d MMM")
                     : parent.todo.length ? win.study.tracks[parent.todo[0].track].name + (parent.todo.length > 1 ? " +" + (parent.todo.length - 1) : "") : "No study today"
             }
@@ -129,7 +129,7 @@ PanelWindow {
                 onWheel: e => { sum += e.angleDelta.y; if (Math.abs(sum) >= 120) { cal.shift += sum > 0 ? -1 : 1; sum = 0; } } }
 
             Label {
-                x: 24; y: 20; text: Qt.formatDate(cal.first, cal.first.getFullYear() === clock.date.getFullYear() ? "MMMM" : "MMMM yyyy"); font.pixelSize: 17; font.weight: Font.Bold
+                x: 24; y: 20; text: Qt.formatDate(cal.first, cal.first.getFullYear() === clock.date.getFullYear() ? "MMMM" : "MMMM yyyy"); font.pixelSize: 21; font.weight: Font.Bold
                 MouseArea { id: back; anchors.fill: parent; anchors.margins: -6; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: cal.shift = 0 }
             }
             Row {
@@ -139,12 +139,12 @@ PanelWindow {
                 Btn { size: 28; icon: "\uf054"; onClicked: cal.shift++ }
             }
             Row {
-                x: 18; y: 56
+                x: 18; y: 62
                 Repeater { model: ["M", "T", "W", "T", "F", "S", "S"]
-                    Label { required property string modelData; required property int index; width: cal.cw; horizontalAlignment: Text.AlignHCenter; text: modelData; color: Theme.dim; opacity: index > 4 ? 0.85 : 1; font.pixelSize: 11; font.weight: Font.DemiBold } }
+                    Label { required property string modelData; required property int index; width: cal.cw; horizontalAlignment: Text.AlignHCenter; text: modelData; color: Theme.dim; opacity: index > 4 ? 0.85 : 1; font.pixelSize: 13; font.weight: Font.Bold } }
             }
             Grid {
-                x: 18; y: 76; columns: 7
+                x: 18; y: 86; columns: 7
                 Repeater {
                     model: 42
                     Item {
@@ -155,11 +155,11 @@ PanelWindow {
                         readonly property bool now: day === win.today
                         readonly property var l: inMonth ? win.planned(day) : []
                         readonly property bool done: l.length > 0 && l.every(s => S.isDone(win.study, day, s.id))
-                        width: cal.cw; height: 34
-                        Rectangle { anchors.centerIn: parent; anchors.verticalCenterOffset: -3; width: 29; height: 29; radius: 14.5; color: c.now ? Theme.accent : dm.containsMouse && c.inMonth ? Theme.hover : "transparent" }
-                        Label { anchors.centerIn: parent; anchors.verticalCenterOffset: -3; text: Number(c.day.slice(8)); font.pixelSize: 14; font.weight: c.now ? Font.Bold : Font.Medium
+                        width: cal.cw; height: 40
+                        Rectangle { anchors.centerIn: parent; anchors.verticalCenterOffset: -3; width: 34; height: 34; radius: 17; color: c.now ? Theme.accent : dm.containsMouse && c.inMonth ? Theme.hover : "transparent" }
+                        Label { anchors.centerIn: parent; anchors.verticalCenterOffset: -3; text: Number(c.day.slice(8)); font.pixelSize: 17; font.weight: c.now ? Font.Bold : Font.DemiBold
                                 color: c.now ? "#101218" : Theme.fg; opacity: c.now ? 1 : !c.inMonth ? 0.4 : c.index % 7 > 4 ? 0.82 : 1 }
-                        Rectangle { visible: c.l.length > 0; anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 6 } width: 4; height: 4; radius: 2
+                        Rectangle { visible: c.l.length > 0; anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 5 } width: 5; height: 5; radius: 2.5
                                     color: c.now ? "#101218" : c.done ? Theme.green : S.num(c.day) < S.num(win.today) ? Theme.orange : Theme.accent }
                         MouseArea { id: dm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                                     onClicked: { if (c.inMonth) win.plan(c.day); else cal.shift += c.index < 7 ? -1 : 1; } }

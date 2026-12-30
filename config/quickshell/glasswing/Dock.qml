@@ -106,20 +106,28 @@ PanelWindow {
                     // Distance is measured on the unmagnified layout, or icons would chase the pointer.
                     readonly property real home: catcher.width / 2 + (index + 0.5 - win.apps.length / 2) * win.slot
                     readonly property real near: hover.hovered ? Math.max(0, 1 - Math.abs(hover.point.position.x - home) / (win.slot * 2.2)) : 0
-                    readonly property real zoom: 1 + 0.38 * near * near * (3 - 2 * near)
+                    readonly property real zoom: 1 + 0.62 * near * near * (3 - 2 * near)
                     width: win.slot * (1 + (zoom - 1) * 0.8)
                     height: win.base
                     Behavior on width { NumberAnimation { duration: 90 } }
-                    Image {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        anchors.bottom: parent.bottom
-                        anchors.bottomMargin: 4
-                        width: (win.base - 4) * cell.zoom; height: width
-                        sourceSize: Qt.size(128, 128)
-                        source: Quickshell.iconPath((cell.modelData.entry && cell.modelData.entry.icon) || cell.modelData.appId || "", "application-x-executable")
-                        asynchronous: true
+                    Rectangle {            // every app sits on the same tile, so mixed icon styles read as one set
+                        id: tile
+                        anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 4 }
+                        width: (win.base - 1) * cell.zoom; height: width; radius: width * 0.27
+                        gradient: Gradient {
+                            GradientStop { position: 0; color: "#fbfbfd" }
+                            GradientStop { position: 1; color: "#d9dce4" }
+                        }
+                        border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.75)
+                        opacity: tap.pressed ? 0.75 : 1
                         Behavior on width { NumberAnimation { duration: 90 } }
-                        opacity: tap.pressed ? 0.7 : 1
+                        Image {
+                            anchors.centerIn: parent
+                            width: parent.width * 0.76; height: width
+                            sourceSize: Qt.size(128, 128)
+                            source: Quickshell.iconPath((cell.modelData.entry && cell.modelData.entry.icon) || cell.modelData.appId || "", "application-x-executable")
+                            asynchronous: true
+                        }
                     }
                     Rectangle {
                         anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: -4 }
@@ -130,7 +138,7 @@ PanelWindow {
                     }
                     Rectangle {
                         visible: tap.containsMouse && !win.menuFor
-                        anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.top; bottomMargin: 30 }
+                        anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.top; bottomMargin: 40 }
                         width: tip.implicitWidth + 20; height: 26; radius: 13
                         color: Qt.alpha(Theme.bg, 0.9); border.color: Theme.faint
                         Label { id: tip; anchors.centerIn: parent; font.pixelSize: 12; text: cell.modelData.entry ? cell.modelData.entry.name : cell.modelData.id }

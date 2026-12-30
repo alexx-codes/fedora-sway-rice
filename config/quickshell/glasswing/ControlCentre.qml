@@ -36,6 +36,9 @@ PanelWindow {
     Process { id: dnd; command: ["swaync-client", "-D", "-sw"]; stdout: StdioCollector { onStreamFinished: win.dndOn = text.trim() === "true" } }
     Process { id: light; command: ["brightnessctl", "-m", "-c", "backlight"]; stdout: StdioCollector { onStreamFinished: { const p = text.trim().split(","); if (p.length > 4) win.bright = Number(p[2]) / Number(p[4]); } } }
     Process { running: win.shown; command: [Theme.scripts + "vpn.sh", "watch"]; stdout: SplitParser { onRead: l => { try { win.vpn = JSON.parse(l); } catch (e) {} } } }
+    property var stats: ({ temp: 0, disk: 0, down: 0 })
+    Process { running: win.shown; command: [Theme.scripts + "glasswing-stats.sh"]; stdout: SplitParser { onRead: l => { try { win.stats = JSON.parse(l); } catch (e) {} } } }
+    function rate(b) { return b < 1000 ? b + " B/s" : b < 1e6 ? Math.round(b / 1000) + " kB/s" : (b / 1e6).toFixed(1) + " MB/s"; }
     // Dragging sends many values; only the latest is worth a process.
     Timer { id: setLight; interval: 40; onTriggered: Quickshell.execDetached(["brightnessctl", "-q", "-c", "backlight", "set", Math.round(win.bright * 100) + "%"]) }
     Timer { id: later; interval: 350; onTriggered: { night.running = true; dnd.running = true; } }
@@ -101,6 +104,17 @@ PanelWindow {
                     model: [{ t: "Saver", p: PowerProfile.PowerSaver }, { t: "Balanced", p: PowerProfile.Balanced }, { t: "Fast", p: PowerProfile.Performance }]
                     Btn { required property var modelData; width: (body.width - 16) / 3; text: modelData.t; on: PowerProfiles.profile === modelData.p
                           enabled: modelData.p !== PowerProfile.Performance || PowerProfiles.hasPerformanceProfile; onClicked: PowerProfiles.profile = modelData.p }
+                }
+            }
+            Row {
+                Repeater {
+                    model: [{ k: "Temperature", v: win.stats.temp + "°C" }, { k: "Disk used", v: win.stats.disk + "%" }, { k: "Download", v: win.rate(win.stats.down) }]
+                    Column {
+                        required property var modelData
+                        width: body.width / 3; spacing: 1
+                        Label { width: parent.width; horizontalAlignment: Text.AlignHCenter; text: modelData.v; font.pixelSize: 16; font.weight: Font.Bold }
+                        Label { width: parent.width; horizontalAlignment: Text.AlignHCenter; text: modelData.k; color: Theme.dim; font.pixelSize: 11 }
+                    }
                 }
             }
             Rectangle { width: parent.width; height: 1; color: Theme.faint }

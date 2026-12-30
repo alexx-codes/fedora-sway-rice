@@ -18,11 +18,11 @@ Row {
             readonly property var l: S.sessions(w.store.d, day, w.store.today).filter(s => !S.isSkipped(w.store.d, day, s.id))
             readonly property bool done: l.length > 0 && l.every(s => S.isDone(w.store.d, day, s.id))
             readonly property bool missed: l.length > 0 && !done && S.num(day) < S.num(w.store.today)
-            width: w.width / 7; height: w.compact ? 40 : 74; radius: 16
+            width: w.width / 7; height: w.compact ? 48 : 78; radius: 16
             color: day === w.selected ? Theme.faint : ma.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : "transparent"
             Column {
                 anchors.centerIn: parent; spacing: w.compact ? 4 : 6
-                Label { anchors.horizontalCenter: parent.horizontalCenter; text: S.DAYS[c.index]; font.pixelSize: 11; font.weight: c.day === w.store.today ? Font.Bold : Font.Normal; color: c.day === w.store.today ? Theme.fg : Theme.dim }
+                Label { anchors.horizontalCenter: parent.horizontalCenter; text: S.DAYS[c.index]; font.pixelSize: 13; font.weight: c.day === w.store.today ? Font.Bold : Font.DemiBold; color: c.day === w.store.today ? Theme.fg : Theme.dim }
                 Rectangle {
                     anchors.horizontalCenter: parent.horizontalCenter; width: 18; height: 18; radius: 7
                     color: c.done ? Theme.green : "transparent"

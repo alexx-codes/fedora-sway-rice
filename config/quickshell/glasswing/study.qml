@@ -57,10 +57,10 @@ ShellRoot {
             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.large = true }
             Column {
                 x: 20; y: 16; width: parent.width - 40; spacing: 4
-                Label { text: card.next ? store.d.tracks[card.next.track].name + "  ·  " + card.next.minutes + " min" : "Study"; font.weight: Font.Bold; font.pixelSize: 12 }
-                Label { width: parent.width; font.pixelSize: 17; font.weight: Font.DemiBold; maximumLineCount: 1
+                Label { text: card.next ? store.d.tracks[card.next.track].name + "  ·  " + card.next.minutes + " min" : "Study"; font.weight: Font.Bold; font.pixelSize: 15 }
+                Label { width: parent.width; font.pixelSize: 21; font.weight: Font.Bold; maximumLineCount: 1
                         text: card.next ? S.topic(store.d, card.next.track, store.today) : card.before ? "Starts " + Qt.formatDate(new Date(store.d.start + "T12:00:00"), "dddd d MMMM") : card.list.length ? "Done for today" : "Free day" }
-                Label { width: parent.width; color: Theme.dim; font.pixelSize: 12; text: card.next ? card.next.title : card.before ? "Click to look over the plan" : "Nothing left on today's plan" }
+                Label { width: parent.width; color: Theme.dim; font.pixelSize: 15; font.weight: Font.Medium; text: card.next ? card.next.title : card.before ? "Click to look over the plan" : "Nothing left on today's plan" }
             }
             StudyWeek { x: 20; anchors.bottom: parent.bottom; anchors.bottomMargin: 16; width: parent.width - 40; store: store; date: store.today; compact: true; onPicked: root.large = true }
         }
