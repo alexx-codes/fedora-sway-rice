@@ -23,8 +23,12 @@ Singleton {
     readonly property color green: col("green", "#9ece6a")
     readonly property color orange: col("orange", "#ff9e64")
     readonly property color red: col("red", "#f7768e")
-    readonly property string font: "Inter"
-    readonly property string display: "Inter Display"
+    // First installed family wins. Apple's fonts are not shipped here; they are
+    // only used if you installed them yourself. Inter is the free default.
+    readonly property var families: Qt.fontFamilies()
+    function pick(names) { return names.find(n => families.includes(n)) || "sans-serif"; }
+    readonly property string font: pick(["SF Pro Text", "SF Pro", "Inter"])
+    readonly property string display: pick(["SF Pro Display", "SF Pro", "Inter Display", "Inter"])
     readonly property string icons: "JetBrainsMono Nerd Font"
 
     // ---- widget column (shell.qml and study.qml each draw part of it)

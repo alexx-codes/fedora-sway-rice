@@ -13,7 +13,7 @@
 @import "theme.css";
 
 * {
-    font-family: "Inter", "JetBrainsMono Nerd Font Propo", "Symbols Nerd Font", sans-serif;
+    font-family: "SF Pro Text", "SF Pro", "Inter", "JetBrainsMono Nerd Font Propo", "Symbols Nerd Font", sans-serif;
     font-feature-settings: "tnum";
     font-size: 13px;
     min-height: 0;
