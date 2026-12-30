@@ -10,6 +10,7 @@ Item {
     property real strength: 0.20
     property real frost: 26
     property real bend: 30
+    property color wash: "transparent"     // colour that glows in from the top left
     readonly property int pad: 20
 
     Image {
@@ -43,5 +44,14 @@ Item {
         property real bend: root.bend
         property color tint: Qt.rgba(Theme.bg.r, Theme.bg.g, Theme.bg.b, root.strength)
         fragmentShader: "shaders/glass.frag.qsb"
+    }
+    Rectangle {
+        anchors.fill: parent; anchors.margins: 1
+        visible: root.wash.a > 0
+        radius: root.radius - 1
+        gradient: Gradient {
+            GradientStop { position: 0; color: root.wash }
+            GradientStop { position: 0.75; color: Qt.rgba(root.wash.r, root.wash.g, root.wash.b, 0) }
+        }
     }
 }

@@ -12,6 +12,7 @@ PanelWindow {
     id: win
     property bool shown: false
     property bool awake: false
+    signal resetWidgets()
     visible: shown
     anchors { top: true; bottom: true; left: true; right: true }
     exclusionMode: ExclusionMode.Ignore
@@ -120,6 +121,7 @@ PanelWindow {
             Rectangle { width: parent.width; height: 1; color: Theme.faint }
             MediaRow { width: parent.width; height: 84 }
             Rectangle { width: parent.width; height: 1; color: Theme.faint }
+            Btn { width: body.width; text: "Put widgets back in place"; onClicked: { win.shown = false; win.resetWidgets(); } }
             Row {
                 spacing: 8
                 Btn { width: (body.width - 24) / 4; text: "Settings"; onClicked: win.away([Theme.home + "/.local/bin/rice-settings"]) }

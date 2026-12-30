@@ -115,10 +115,10 @@ PanelWindow {
                         anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 4 }
                         width: (win.base - 1) * cell.zoom; height: width; radius: width * 0.27
                         gradient: Gradient {
-                            GradientStop { position: 0; color: "#fbfbfd" }
-                            GradientStop { position: 1; color: "#d9dce4" }
+                            GradientStop { position: 0; color: Qt.rgba(1, 1, 1, 0.46) }
+                            GradientStop { position: 1; color: Qt.rgba(1, 1, 1, 0.16) }
                         }
-                        border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.75)
+                        border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.42)
                         opacity: tap.pressed ? 0.75 : 1
                         Behavior on width { NumberAnimation { duration: 90 } }
                         Image {

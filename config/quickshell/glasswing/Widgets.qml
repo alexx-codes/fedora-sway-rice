@@ -1,5 +1,5 @@
-// Desktop widgets: clock, date, calendar. Sits behind windows.
-//   clock     click: digital / hands      right-click: 24h / 12h
+// Desktop widgets: clock, date, calendar, note. Behind windows; drag to move.
+//   clock     click: digital / hands
 //   date      click: today's study plan
 //   calendar  arrows or scroll: month     title: back to today     day: its plan
 import QtQuick
@@ -11,14 +11,15 @@ import "study.js" as S
 PanelWindow {
     id: win
     readonly property size scr: Qt.size(screen ? screen.width : 1920, screen ? screen.height : 1200)
-    anchors { top: true; left: true }
-    implicitWidth: Theme.colX + Theme.colW + 24
-    implicitHeight: Theme.studyY + 8
+    anchors { top: true; left: true; right: true; bottom: true }
     exclusionMode: ExclusionMode.Ignore
     color: "transparent"
     WlrLayershell.layer: WlrLayer.Bottom
     WlrLayershell.namespace: "glasswing-widgets"
-    mask: Region { item: column }
+    WlrLayershell.keyboardFocus: WlrKeyboardFocus.OnDemand     // for typing in the note
+    mask: Region { item: clockW; Region { item: dateW } Region { item: calW } Region { item: noteW } }
+    Places { id: spots; name: "widgets.json" }
+    function reset() { spots.reset(); Quickshell.execDetached(["qs", "-p", Quickshell.shellDir + "/study.qml", "ipc", "call", "study", "home"]); }
 
     SystemClock { id: clock; precision: SystemClock.Minutes }
     readonly property string today: S.iso(clock.date)
@@ -36,40 +37,45 @@ PanelWindow {
     function planned(date) { return study ? S.sessions(study, date, today).filter(s => !S.isSkipped(study, date, s.id)) : []; }
 
     property bool hands: false
-    property bool h12: false
     FileView {
         id: prefs
         path: Theme.dataDir + "/clock.json"
         printErrors: false
-        onLoaded: { try { const p = JSON.parse(text()); win.hands = p.hands === true; win.h12 = p.h12 === true; } catch (e) {} }
+        onLoaded: { try { const p = JSON.parse(text()); win.hands = p.hands === true; } catch (e) {} }
     }
-    function keep() { prefs.setText(JSON.stringify({ hands: hands, h12: h12 }) + "\n"); }
+    function keep() { prefs.setText(JSON.stringify({ hands: hands }) + "\n"); }
 
-    component Tile: Glass {
+    component Tile: Movable {
         id: t
-        property alias hovered: ma.containsMouse
-        signal tapped(var button)
-        width: (column.width - Theme.gap) / 2; height: Theme.tileH; radius: 38
-        gx: column.x + x; gy: column.y + y; screenSize: win.scr
-        scale: ma.pressed ? 0.97 : 1
-        Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutQuad } }
-        Rectangle { anchors.fill: parent; radius: t.radius; color: "white"; opacity: ma.containsMouse ? 0.06 : 0; Behavior on opacity { NumberAnimation { duration: 120 } } }
-        MouseArea { id: ma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; acceptedButtons: Qt.LeftButton | Qt.RightButton; onClicked: e => t.tapped(e.button) }
+        property color wash: "transparent"
+        signal tapped()
+        width: (Theme.colW - Theme.gap) / 2; height: Theme.tileH
+        places: spots.map; scr: win.scr
+        onMoved: (k, x, y) => spots.put(k, x, y)
+        Glass { anchors.fill: parent; radius: 38; gx: t.x; gy: t.y; screenSize: win.scr; wash: t.wash }
+        Rectangle { anchors.fill: parent; radius: 38; color: "white"; opacity: t.dragging ? 0.12 : ma.containsMouse ? 0.06 : 0; Behavior on opacity { NumberAnimation { duration: 120 } } }
+        MouseArea { id: ma; anchors.fill: parent; hoverEnabled: true; cursorShape: t.dragging ? Qt.ClosedHandCursor : Qt.PointingHandCursor; onClicked: t.tapped() }
     }
 
     Item {
-        id: column
-        x: Theme.colX; y: Theme.colY; width: Theme.colW; height: Theme.tileH + Theme.calH + Theme.gap
+        anchors.fill: parent
 
         // ---- clock
         Tile {
-            onTapped: b => { if (b === Qt.RightButton) win.h12 = !win.h12; else win.hands = !win.hands; win.keep(); }
+            id: clockW
+            key: "clock"
+            wash: Qt.alpha(Theme.accent, 0.30)
+            onTapped: { win.hands = !win.hands; win.keep(); }
             Column {
                 anchors.centerIn: parent; spacing: 0
                 opacity: win.hands ? 0 : 1
                 Behavior on opacity { NumberAnimation { duration: 180 } }
-                Label { anchors.horizontalCenter: parent.horizontalCenter; text: win.h12 ? Qt.formatDateTime(clock.date, "h:mm AP").split(" ")[0] : Qt.formatDateTime(clock.date, "HH:mm"); font.family: Theme.display; font.pixelSize: 68; font.weight: Font.Bold; font.letterSpacing: -1.5 }
-                Label { anchors.horizontalCenter: parent.horizontalCenter; visible: win.h12; text: Qt.formatDateTime(clock.date, "AP"); color: Theme.dim; font.weight: Font.Bold; font.pixelSize: 16 }
+                Label { anchors.horizontalCenter: parent.horizontalCenter; text: Qt.formatDateTime(clock.date, "HH:mm"); font.family: Theme.display; font.pixelSize: 68; font.weight: Font.Bold; font.letterSpacing: -1.5 }
+                Item { width: 1; height: 8 }
+                Rectangle {                // how much of the day has gone
+                    anchors.horizontalCenter: parent.horizontalCenter; width: 130; height: 6; radius: 3; color: Qt.rgba(1, 1, 1, 0.25)
+                    Rectangle { height: 6; radius: 3; width: Math.max(6, parent.width * (clock.hours * 60 + clock.minutes) / 1440); color: Theme.accent }
+                }
             }
             Canvas {
                 anchors.fill: parent; anchors.margins: 14
@@ -98,7 +104,10 @@ PanelWindow {
 
         // ---- date
         Tile {
-            anchors.right: parent.right
+            id: dateW
+            key: "date"
+            homeX: Theme.colX + width + Theme.gap
+            wash: Qt.alpha(todo.length ? Theme.subject(todo[0].track) : Theme.cyan, 0.32)
             onTapped: win.plan(before ? win.study.start : win.today)
             readonly property var todo: win.planned(win.today)
             readonly property bool before: win.study !== null && S.num(win.today) < S.num(win.study.start)
@@ -116,10 +125,17 @@ PanelWindow {
         }
 
         // ---- calendar
-        Glass {
+        Movable {
+            id: calW
+            key: "calendar"; places: spots.map; scr: win.scr
+            homeY: Theme.colY + Theme.tileH + Theme.gap
+            width: Theme.colW; height: Theme.calH
+            onMoved: (k, x, y) => spots.put(k, x, y)
+            Glass {
             id: cal
-            y: Theme.tileH + Theme.gap; width: parent.width; height: Theme.calH; radius: 38
-            gx: column.x; gy: column.y + y; screenSize: win.scr
+            anchors.fill: parent; radius: 38
+            gx: calW.x; gy: calW.y; screenSize: win.scr
+            wash: Qt.alpha(Theme.accent, 0.18)
             property int shift: 0                                    // months away from today
             readonly property date first: new Date(clock.date.getFullYear(), clock.date.getMonth() + shift, 1)
             readonly property string start: S.monday(S.iso(first))
@@ -138,6 +154,9 @@ PanelWindow {
                 Btn { size: 28; icon: "\uf053"; onClicked: cal.shift-- }
                 Btn { size: 28; icon: "\uf054"; onClicked: cal.shift++ }
             }
+            // the week you are in
+            Rectangle { visible: cal.shift === 0; x: 14; width: parent.width - 28; height: 38; radius: 19; color: Qt.rgba(1, 1, 1, 0.13)
+                        y: 85 + 40 * Math.floor((S.num(win.today) - S.num(cal.start)) / 7) }
             Row {
                 x: 18; y: 62
                 Repeater { model: ["M", "T", "W", "T", "F", "S", "S"]
@@ -159,12 +178,61 @@ PanelWindow {
                         Rectangle { anchors.centerIn: parent; anchors.verticalCenterOffset: -3; width: 34; height: 34; radius: 17; color: c.now ? Theme.accent : dm.containsMouse && c.inMonth ? Theme.hover : "transparent" }
                         Label { anchors.centerIn: parent; anchors.verticalCenterOffset: -3; text: Number(c.day.slice(8)); font.pixelSize: 17; font.weight: c.now ? Font.Bold : Font.DemiBold
                                 color: c.now ? "#101218" : Theme.fg; opacity: c.now ? 1 : !c.inMonth ? 0.4 : c.index % 7 > 4 ? 0.82 : 1 }
-                        Rectangle { visible: c.l.length > 0; anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 5 } width: 5; height: 5; radius: 2.5
-                                    color: c.now ? "#101218" : c.done ? Theme.green : S.num(c.day) < S.num(win.today) ? Theme.orange : Theme.accent }
+                        Rectangle { visible: c.l.length > 0; anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 5 } width: c.done ? 12 : 6; height: 6; radius: 3; border.width: 0.5; border.color: Qt.rgba(0, 0, 0, 0.35)
+                                    color: c.now ? "#101218" : c.done ? Theme.green : S.num(c.day) < S.num(win.today) ? Theme.dim : Theme.subject(c.l.length ? c.l[0].track : "") }
                         MouseArea { id: dm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                                     onClicked: { if (c.inMonth) win.plan(c.day); else cal.shift += c.index < 7 ? -1 : 1; } }
                     }
                 }
+            }
+            Label {
+                x: 24; anchors.bottom: parent.bottom; anchors.bottomMargin: 18; width: parent.width - 48; font.pixelSize: 14; font.weight: Font.DemiBold; color: Theme.dim
+                readonly property string next: { if (!win.study) return ""; for (let i = 0; i < 60; i++) { const d = S.add(win.today, i); if (win.planned(d).some(s => !S.isDone(win.study, d, s.id))) return d; } return ""; }
+                text: next ? "Next: " + (next === win.today ? "today" : Qt.formatDate(new Date(next + "T12:00:00"), "ddd d MMM")) + "  ·  " + win.study.tracks[win.planned(next)[0].track].name : "Nothing planned"
+            }
+            }
+        }
+
+        // ---- quick note: plain text, saved shortly after you stop typing
+        Movable {
+            id: noteW
+            key: "note"; places: spots.map; scr: win.scr
+            homeY: Theme.studyY + Theme.studyH + Theme.gap
+            width: Theme.colW; height: Theme.notesH
+            grip: noteHead                 // dragging in the text selects it instead
+            onMoved: (k, x, y) => spots.put(k, x, y)
+            Glass { anchors.fill: parent; radius: 38; gx: noteW.x; gy: noteW.y; screenSize: win.scr; wash: Qt.alpha(Theme.yellow, 0.36) }
+            MouseArea { id: noteHead; width: parent.width; height: 50; hoverEnabled: true; cursorShape: noteW.dragging ? Qt.ClosedHandCursor : Qt.OpenHandCursor; onClicked: note.forceActiveFocus() }
+            Label { x: 24; y: 18; text: "Notes"; font.pixelSize: 19; font.weight: Font.Bold }
+            Label { anchors { right: parent.right; rightMargin: 24 } y: 22; color: Theme.dim; font.pixelSize: 13; font.weight: Font.Medium; text: noteFile.bad ? "Can't save" : wait.running ? "Saving…" : note.activeFocus ? "Saved" : "" }
+            FileView {
+                id: noteFile
+                property bool bad: false
+                path: Theme.dataDir + "/note.txt"
+                blockLoading: true; atomicWrites: true; watchChanges: true; printErrors: false
+                onFileChanged: reload()
+                onLoaded: if (!note.activeFocus && !wait.running && note.text !== text()) note.text = text()
+                onSaved: bad = false
+                onSaveFailed: bad = true
+            }
+            Timer { id: wait; interval: 500; onTriggered: noteFile.setText(note.text) }
+            Flickable {
+                id: page
+                x: 24; y: 52; width: parent.width - 48; height: parent.height - 70; clip: true
+                contentHeight: note.height; boundsBehavior: Flickable.StopAtBounds; interactive: false
+                WheelHandler { onWheel: e => page.contentY = Math.max(0, Math.min(page.contentHeight - page.height, page.contentY - e.angleDelta.y / 2)) }
+                TextEdit {
+                    id: note
+                    width: page.width; height: Math.max(implicitHeight, page.height)
+                    wrapMode: TextEdit.Wrap; textFormat: TextEdit.PlainText; selectByMouse: true
+                    color: Theme.fg; selectionColor: Theme.accent; selectedTextColor: "#101218"
+                    font.family: Theme.font; font.pixelSize: 16; font.weight: Font.Medium
+                    onTextChanged: if (activeFocus) wait.restart()
+                    onActiveFocusChanged: if (!activeFocus && wait.running) { wait.stop(); noteFile.setText(text); }
+                    onCursorRectangleChanged: { const r = cursorRectangle; if (r.y < page.contentY) page.contentY = r.y; else if (r.y + r.height > page.contentY + page.height) page.contentY = r.y + r.height - page.height; }
+                    Keys.onEscapePressed: focus = false
+                }
+                Label { visible: !note.text && !note.activeFocus; text: "Click to write something"; color: Theme.dim; font.pixelSize: 16 }
             }
         }
     }

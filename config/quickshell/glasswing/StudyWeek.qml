@@ -26,8 +26,8 @@ Row {
                 Rectangle {
                     anchors.horizontalCenter: parent.horizontalCenter; width: 18; height: 18; radius: 7
                     color: c.done ? Theme.green : "transparent"
-                    border.width: c.l.length && !c.done ? 2 : 0; border.color: c.missed ? Theme.orange : Theme.dim
-                    Text { anchors.centerIn: parent; font.family: Theme.icons; font.pixelSize: 11; text: c.done ? "\uf00c" : c.missed ? "\uf00d" : c.l.length ? "" : "–"; color: c.done ? "#101218" : c.missed ? Theme.orange : Theme.dim }
+                    border.width: c.l.length && !c.done ? 2.5 : 0; border.color: c.missed ? Theme.dim : c.l.length ? Theme.subject(c.l[0].track) : Theme.dim
+                    Text { anchors.centerIn: parent; font.family: Theme.icons; font.pixelSize: 11; text: c.done ? "\uf00c" : c.missed ? "\uf00d" : c.l.length ? "" : "–"; color: c.done ? "#101218" : c.missed ? Theme.red : Theme.dim }
                 }
                 Label { visible: !w.compact; anchors.horizontalCenter: parent.horizontalCenter; text: c.l.length ? c.l.reduce((a, s) => a + s.minutes, 0) + "m" : "free"; font.pixelSize: 10; color: Theme.dim }
             }

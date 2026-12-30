@@ -23,6 +23,10 @@ Singleton {
     readonly property color green: col("green", "#9ece6a")
     readonly property color orange: col("orange", "#ff9e64")
     readonly property color red: col("red", "#f7768e")
+    readonly property color yellow: col("yellow", "#e0af68")
+    readonly property color cyan: col("cyan", "#7dcfff")
+    // Each study subject keeps one colour everywhere: card, calendar, week.
+    function subject(k) { return ({ aws: orange, red: red, blue: cyan, build: green })[k] || accent; }
     // First installed family wins. Apple's fonts are not shipped here; they are
     // only used if you installed them yourself. Inter is the free default.
     readonly property var families: Qt.fontFamilies()
@@ -34,11 +38,12 @@ Singleton {
     // ---- widget column (shell.qml and study.qml each draw part of it)
     readonly property int colX: 28
     readonly property int colY: 54
-    readonly property int colW: 428
+    readonly property int colW: 420
     readonly property int gap: 12
     readonly property int tileH: 204
-    readonly property int calH: 344
-    readonly property int studyH: 184
+    readonly property int calH: 372
+    readonly property int studyH: 192
+    readonly property int notesH: 192
     readonly property int studyY: colY + tileH + calH + gap * 2
 
     FileView {

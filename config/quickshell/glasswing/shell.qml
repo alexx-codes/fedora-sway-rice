@@ -37,9 +37,9 @@ ShellRoot {
     }
     Timer { id: again; interval: 3000; onTriggered: { events.running = true; soon.restart(); } }
 
-    Widgets { screen: Quickshell.screens[0] || null }
+    Widgets { id: widgets; screen: Quickshell.screens[0] || null }
     Variants { id: docks; model: Quickshell.screens; Dock { workspaceEmpty: root.empty[modelData.name] === true } }
-    ControlCentre { id: controls }
+    ControlCentre { id: controls; onResetWidgets: widgets.reset() }
     // The dock surface is always mapped, so the inhibitor outlives the panel.
     IdleInhibitor { enabled: controls.awake; window: docks.instances[0] || null }
     IpcHandler {

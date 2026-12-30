@@ -19,7 +19,7 @@
     "layer": "top",
     "position": "top",
     "height": 34,
-    "spacing": 4,
+    "spacing": 0,
 
     "modules-left": ["custom/session", "sway/workspaces", "sway/window"],
     "modules-center": ["group/media"],

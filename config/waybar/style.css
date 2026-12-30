@@ -16,7 +16,7 @@
     font-family: "SF Pro Text", "SF Pro", "Inter", "JetBrainsMono Nerd Font Propo", "Symbols Nerd Font", sans-serif;
     font-feature-settings: "tnum";
     font-size: 15px;
-    font-weight: 600;
+    font-weight: 500;
     min-height: 0;
     /* kills the default GTK focus ring on every module */
     border: none;
@@ -36,19 +36,20 @@ window#waybar.hidden { opacity: 0.0; }
 #link, #sysload, #io, #time, #window, #custom-vpn,
 #custom-session, #custom-study, #custom-controls, #custom-notification {
     background: transparent;
-    padding: 0 6px;
+    padding: 0;
     color: white;
 }
-#custom-session { padding: 0 8px 0 14px; font-size: 18px; }
+#custom-session { padding: 0 10px 0 16px; font-size: 18px; }
 #custom-study, #custom-controls, #custom-notification {
     font-size: 18px;
-    padding: 0 9px;
+    padding: 0 10px;
     margin: 3px 0;
     border-radius: 10px;
 }
 #custom-session:hover { color: @accent; }
 #custom-study:hover, #custom-controls:hover, #custom-notification:hover { background: alpha(@fg, 0.16); }
-#time { padding-right: 12px; }
+#window { padding: 0 10px; }
+#time { padding-right: 6px; }
 
 /* Children: spacing only. */
 #link > widget,
@@ -64,7 +65,7 @@ window#waybar.hidden { opacity: 0.0; }
 #pulseaudio, #battery,
 #clock, #custom-media, #image {
     background: transparent;
-    padding: 0 6px;
+    padding: 0 10px;          /* the one gap used along the whole bar */
 }
 
 /* ---- left ------------------------------------------------------------- */
@@ -111,13 +112,13 @@ window#waybar.hidden { opacity: 0.0; }
 #workspaces button.visible {
     background: alpha(@fg, 0.88);
     color: @bg;
-    font-weight: bold;
+    font-weight: 600;
 }
 
 #workspaces button.urgent {
     background: @red;
     color: @bg;
-    font-weight: bold;
+    font-weight: 600;
 }
 
 #window { color: white; }
@@ -164,7 +165,7 @@ window#waybar.empty #window {
 
 /* ---- right ------------------------------------------------------------ */
 #clock { color: white; }
-#clock.time { font-weight: bold; }
+#clock.time { font-weight: 600; }
 
 /* Meaningful color only — these are the things worth interrupting for. */
 
@@ -175,7 +176,7 @@ window#waybar.empty #window {
 #cpu.critical, #memory.critical, #disk.critical,
 #temperature.critical, #battery.critical {
     color: @red;
-    font-weight: bold;
+    font-weight: 600;
 }
 
 #battery.charging { color: @green; }

@@ -29,11 +29,11 @@ emit_state() {
         connected)
             city=$(jq -r '.details.location.city // ""' <<<"$json")
             host=$(jq -r '.details.location.hostname // ""' <<<"$json")
-            text="󰒃 Mullvad"
+            text="󰒃 Mullvad"
             tip="Mullvad: connected"$'\n'"${city:-unknown city}  ${host}"
             cls=connected ;;
         connecting|disconnecting)
-            text="󰔟 Mullvad"
+            text="󰔟 Mullvad"
             tip="Mullvad: ${state}…"
             cls=connecting ;;
         *)
