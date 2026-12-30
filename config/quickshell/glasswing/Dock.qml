@@ -41,6 +41,10 @@ PanelWindow {
     }
     function setPins(p) { pins = p; pinFile.setText(JSON.stringify(p, null, 2) + "\n"); }
 
+    // Pinned ids as shown, i.e. without apps that are not installed.
+    readonly property var pinned: apps.filter(a => a.pinned).map(a => a.id)
+    function movePin(at, by) { const p = pinned.slice(); p.splice(at + by, 0, p.splice(at, 1)[0]); setPins(p); }
+
     function entryFor(appId) { return DesktopEntries.byId(appId) || DesktopEntries.heuristicLookup(appId); }
     readonly property var apps: {
         const all = DesktopEntries.applications.values;       // re-run when the app list loads
@@ -165,6 +169,9 @@ PanelWindow {
                     if (a.entry) l.push({ t: a.windows.length ? "New window" : "Open", f: () => win.start(a) });
                     if (a.entry) l.push(a.pinned ? { t: "Unpin from dock", f: () => win.setPins(win.pins.filter(p => { const e = DesktopEntries.byId(p); return !e || e.id !== a.id; })) }
                                                  : { t: "Pin to dock", f: () => win.setPins(win.pins.concat([a.id])) });
+                    const at = win.pinned.indexOf(a.id);
+                    if (at > 0) l.push({ t: "Move left", f: () => win.movePin(at, -1) });
+                    if (at >= 0 && at < win.pinned.length - 1) l.push({ t: "Move right", f: () => win.movePin(at, 1) });
                     if (a.windows.length) l.push({ t: a.windows.length > 1 ? "Close " + a.windows.length + " windows" : "Close window", f: () => a.windows.slice().forEach(w => w.close()) });
                     return l;
                 }

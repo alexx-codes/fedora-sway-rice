@@ -16,7 +16,7 @@ Singleton {
     function col(n, f) { return pal[n] || f; }
     readonly property color bg: col("bg", "#14161c")
     readonly property color fg: "#f6f7fb"
-    readonly property color dim: Qt.rgba(0.96, 0.97, 1, 0.72)
+    readonly property color dim: Qt.rgba(0.98, 0.98, 1, 0.88)
     readonly property color faint: Qt.rgba(1, 1, 1, 0.14)
     readonly property color hover: Qt.rgba(1, 1, 1, 0.22)
     readonly property color accent: col("accent", "#aec6ff")

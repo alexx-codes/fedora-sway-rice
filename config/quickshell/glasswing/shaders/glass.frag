@@ -64,9 +64,10 @@ void main() {
     c.g = mix(c.g, texture(wall, wallUv(px + off * 1.10)).g, rim * 0.55);
     c.b = mix(c.b, texture(wall, wallUv(px + off * 0.95)).b, rim * 0.55);
 
+    // 0.6 = overall darkness of the glass (1.0 is the original, darker look).
     // Bright backdrops get more tint, so light text stays readable on any wallpaper.
     float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
-    c = mix(c * 1.18, tint.rgb, clamp(tint.a + 0.46 * smoothstep(0.12, 0.8, lum), 0.0, 0.88));
+    c = mix(c * 1.18, tint.rgb, 0.6 * clamp(tint.a + 0.46 * smoothstep(0.12, 0.8, lum), 0.0, 0.88));
 
     float light = dot(n, normalize(vec2(-0.45, -0.9)));
     float line = smoothstep(-2.0, -0.6, d);

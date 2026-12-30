@@ -24,7 +24,8 @@
 
 window#waybar {
     background: alpha(@bg, 0.42);
-    color: @fg;
+    color: white;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
 }
 
 window#waybar.hidden { opacity: 0.0; }
@@ -34,9 +35,8 @@ window#waybar.hidden { opacity: 0.0; }
 #custom-session, #custom-study, #custom-controls, #custom-notification {
     background: transparent;
     padding: 0 6px;
-    color: @fg;
+    color: white;
 }
-#sysload { color: @fg-dim; }
 #custom-session { padding: 0 8px 0 14px; font-size: 15px; }
 #custom-study, #custom-controls, #custom-notification {
     font-size: 15px;
@@ -66,24 +66,22 @@ window#waybar.hidden { opacity: 0.0; }
 }
 
 /* ---- left ------------------------------------------------------------- */
-/* The two link icons are a status light, so they keep an accent tint rather
- * than the muted body color. */
-#bluetooth { color: @accent; }
+/* Everything on the strip is white; colour appears only when something needs
+ * attention or is switched off. */
+#bluetooth { color: white; }
 #bluetooth.disabled,
 #bluetooth.off { color: @muted; }
-#network { color: @accent; }
+#network { color: white; }
 #network.disconnected { color: @orange; }
 
-/* VPN: connected is the accent status light, connecting is yellow, and
+/* VPN: connected is white like the rest, connecting is yellow, and
  * not-connected is orange so an open tunnel is hard to miss. */
-#custom-vpn.connected { color: @accent; }
+#custom-vpn.connected { color: white; }
 #custom-vpn.connecting { color: @yellow; }
 #custom-vpn.disconnected { color: @orange; }
 
-/* network#speed is a SECOND instance of the same module, so it matches
- * #network above and would inherit the status-light accent. It is a readout,
- * not a status light — put it back to body color. */
-#network.speed { color: @fg-dim; }
+/* network#speed is a second instance of the same module. */
+#network.speed { color: white; }
 #network.speed.disconnected { color: @muted; }
 
 #workspaces { padding: 0 4px; }
@@ -93,7 +91,7 @@ window#waybar.hidden { opacity: 0.0; }
     border-radius: 999px;
     padding: 0 9px;
     margin: 3px 1px;
-    color: @fg-dim;
+    color: white;
     /* GTK draws a subtle inset on buttons by default; flatten it. */
     box-shadow: none;
     text-shadow: none;
@@ -120,7 +118,7 @@ window#waybar.hidden { opacity: 0.0; }
     font-weight: bold;
 }
 
-#window { color: @fg-dim; }
+#window { color: white; }
 
 /* No title means no island — an empty pill is worse than nothing. */
 window#waybar.empty #window {
@@ -151,7 +149,7 @@ window#waybar.empty #window {
 #custom-media {
     background: transparent;
     padding: 0 14px 0 20px;
-    color: @fg;
+    color: white;
 }
 #custom-media.paused { color: @muted; }
 /* Empty text ({"text":""}) already hides the widget; this is belt-and-braces
@@ -163,8 +161,7 @@ window#waybar.empty #window {
 }
 
 /* ---- right ------------------------------------------------------------ */
-#clock { color: @fg; }
-#clock.date { color: @fg-dim; }
+#clock { color: white; }
 #clock.time { font-weight: bold; }
 
 /* Meaningful color only — these are the things worth interrupting for. */
