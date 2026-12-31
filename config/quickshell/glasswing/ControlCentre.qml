@@ -13,6 +13,8 @@ PanelWindow {
     property bool shown: false
     property bool awake: false
     signal resetWidgets()
+    property var hidden: []              // keys of removed widgets
+    signal showWidget(string key, bool on)
     visible: shown
     anchors { top: true; bottom: true; left: true; right: true }
     exclusionMode: ExclusionMode.Ignore
@@ -121,6 +123,14 @@ PanelWindow {
             Rectangle { width: parent.width; height: 1; color: Theme.faint }
             MediaRow { width: parent.width; height: 84 }
             Rectangle { width: parent.width; height: 1; color: Theme.faint }
+            Label { text: "Widgets"; color: Theme.dim; font.pixelSize: 12; font.weight: Font.DemiBold }
+            Row {
+                spacing: 6
+                Repeater {
+                    model: [["clock", "Clock"], ["date", "Date"], ["calendar", "Calendar"], ["study", "Study"], ["note", "Notes"]]
+                    Btn { required property var modelData; width: (body.width - 24) / 5; text: modelData[1]; on: !win.hidden.includes(modelData[0]); onClicked: win.showWidget(modelData[0], !on) }
+                }
+            }
             Btn { width: body.width; text: "Put widgets back in place"; onClicked: { win.shown = false; win.resetWidgets(); } }
             Row {
                 spacing: 8

@@ -18,7 +18,15 @@ PanelWindow {
     WlrLayershell.layer: WlrLayer.Bottom
     WlrLayershell.namespace: "glasswing-widgets"
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.OnDemand     // for typing in the note
-    mask: Region { item: clockW; Region { item: dateW } Region { item: calW } Region { item: noteW } }
+    mask: Region {
+        item: menu.open ? menu : null
+        Region { item: clockW.shown ? clockW : null }
+        Region { item: dateW.shown ? dateW : null }
+        Region { item: calW.shown ? calW : null }
+        Region { item: noteW.shown ? noteW : null }
+    }
+    readonly property var hidden: spots.hidden
+    function show(key, on) { spots.show(key, on); }
     Places { id: spots; name: "widgets.json" }
     function reset() { spots.reset(); Quickshell.execDetached(["qs", "-p", Quickshell.shellDir + "/study.qml", "ipc", "call", "study", "home"]); }
 
@@ -53,6 +61,7 @@ PanelWindow {
         width: (Theme.colW - Theme.gap) / 2; height: Theme.tileH
         places: spots.map; scr: win.scr
         onMoved: (k, x, y) => spots.put(k, x, y)
+            onMenuAsked: (x, y) => menu.show(this, x, y)
         Glass { anchors.fill: parent; radius: 38; gx: t.x; gy: t.y; screenSize: win.scr; wash: t.wash }
         Rectangle { anchors.fill: parent; radius: 38; color: "white"; opacity: t.dragging ? 0.12 : ma.containsMouse ? 0.06 : 0; Behavior on opacity { NumberAnimation { duration: 120 } } }
         MouseArea { id: ma; anchors.fill: parent; hoverEnabled: true; cursorShape: t.dragging ? Qt.ClosedHandCursor : Qt.PointingHandCursor; onClicked: t.tapped() }
@@ -60,6 +69,8 @@ PanelWindow {
 
     Item {
         anchors.fill: parent
+
+        WidgetMenu { id: menu; scr: win.scr; onRemoved: k => spots.show(k, false) }
 
         // ---- clock
         Tile {
@@ -69,7 +80,7 @@ PanelWindow {
             // instead of 30 frames a second.
             id: clockW
             readonly property real u: width / 158
-            SystemClock { id: secs; precision: SystemClock.Seconds; enabled: win.live }     // no ticking behind windows
+            SystemClock { id: secs; precision: SystemClock.Seconds; enabled: win.live && clockW.shown }     // no ticking behind windows
             readonly property var tickGeo: {
                 const W = width, H = height, inset = 9 * u, L = 5.6 * u, out = [];
                 const hw = W / 2 - inset, hh = H / 2 - inset, cr = Math.max(4 * u, 38 - inset), cx = hw - cr, cy = hh - cr;
@@ -157,6 +168,7 @@ PanelWindow {
             homeY: Theme.colY + Theme.tileH + Theme.gap
             width: Theme.colW; height: Theme.calH
             onMoved: (k, x, y) => spots.put(k, x, y)
+            onMenuAsked: (x, y) => menu.show(this, x, y)
             Glass {
             id: cal
             anchors.fill: parent; radius: 38
@@ -227,6 +239,7 @@ PanelWindow {
             width: Theme.colW; height: Theme.notesH
             grip: noteHead                 // dragging in the text selects it instead
             onMoved: (k, x, y) => spots.put(k, x, y)
+            onMenuAsked: (x, y) => menu.show(this, x, y)
             Glass { anchors.fill: parent; radius: 38; gx: noteW.x; gy: noteW.y; screenSize: win.scr }
             MouseArea { id: noteHead; width: parent.width; height: 50; hoverEnabled: true; cursorShape: noteW.dragging ? Qt.ClosedHandCursor : Qt.OpenHandCursor; onClicked: note.forceActiveFocus() }
             Label { x: 24; y: 18; text: "Notes"; font.pixelSize: 19; font.weight: Font.Bold }

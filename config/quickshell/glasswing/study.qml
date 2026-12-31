@@ -32,6 +32,7 @@ ShellRoot {
             root.large = true; panel.editing = false; panel.date = date;
         }
         function home(): void { spots.reset(); }
+        function card(on: bool): void { spots.show("study", on); }
         function edit(): void { root.large = true; panel.editing = true; }
     }
 
@@ -40,19 +41,21 @@ ShellRoot {
         id: small
         screen: Quickshell.screens[0] || null
         readonly property size scr: Qt.size(screen ? screen.width : 1920, screen ? screen.height : 1200)
-        visible: !root.large
+        visible: !root.large && card.shown
         anchors { top: true; left: true; right: true; bottom: true }
         exclusionMode: ExclusionMode.Ignore
         color: "transparent"
         WlrLayershell.layer: WlrLayer.Bottom
         WlrLayershell.namespace: "glasswing-study-card"
-        mask: Region { item: card }
+        mask: Region { item: menu.open ? menu : card }
         Places { id: spots; name: "study-place.json" }
+        WidgetMenu { id: menu; scr: small.scr; onRemoved: k => spots.show(k, false) }
         Movable {
             id: card
             key: "study"; places: spots.map; scr: small.scr; homeY: Theme.studyY
             width: Theme.colW; height: Theme.studyH
             onMoved: (k, x, y) => spots.put(k, x, y)
+            onMenuAsked: (x, y) => menu.show(card, x, y)
             readonly property bool before: S.num(store.today) < S.num(store.d.start)
             readonly property string date: before ? store.d.start : store.today
             readonly property var list: S.sessions(store.d, date, store.today)

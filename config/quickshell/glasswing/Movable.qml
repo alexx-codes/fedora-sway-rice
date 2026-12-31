@@ -9,6 +9,9 @@ Item {
     property real homeX: Theme.colX
     property real homeY: Theme.colY
     property Item grip: m                // the part that drags it
+    readonly property bool shown: !(Array.isArray(places.hidden) && places.hidden.includes(key))
+    visible: shown
+    signal menuAsked(real x, real y)          // right-click, in window coordinates
     signal moved(string key, real x, real y)
     readonly property bool dragging: all.active
     property point from
@@ -20,6 +23,7 @@ Item {
     z: dragging ? 10 : 0
     Behavior on x { enabled: !m.dragging; NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
     Behavior on y { enabled: !m.dragging; NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+    TapHandler { acceptedButtons: Qt.RightButton; gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: p => m.menuAsked(m.x + p.position.x, m.y + p.position.y) }
     property DragHandler drag: DragHandler {
         id: all
         parent: m.grip

@@ -46,7 +46,24 @@ ShellRoot {
     Launcher { id: launcher; pins: docks.instances[0] ? docks.instances[0].pinned : [] }
     PowerMenu { id: power }
     Osd { id: osd }
-    ControlCentre { id: controls; onResetWidgets: widgets.reset() }
+    // The study card belongs to the other process; its file says whether it is shown.
+    FileView {
+        id: studyPlace
+        property var hidden: []
+        path: Theme.dataDir + "/study-place.json"
+        watchChanges: true; printErrors: false
+        onFileChanged: reload()
+        onLoaded: { try { hidden = JSON.parse(text()).hidden || []; } catch (e) {} }
+    }
+    ControlCentre {
+        id: controls
+        onResetWidgets: widgets.reset()
+        hidden: widgets.hidden.concat(studyPlace.hidden)
+        onShowWidget: (k, on) => {
+            if (k !== "study") return widgets.show(k, on);
+            Quickshell.execDetached(["qs", "-p", Quickshell.shellDir + "/study.qml", "ipc", "call", "study", "card", on ? "true" : "false"]);
+        }
+    }
     // The dock surface is always mapped, so the inhibitor outlives the panel.
     IdleInhibitor { enabled: controls.awake; window: docks.instances[0] || null }
     IpcHandler {
