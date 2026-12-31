@@ -12,9 +12,16 @@
     outline: none;
 }
 
+/* no grey box behind the selected notification */
+.notification-row:focus,
+.notification-row:hover,
+.notification-row:selected {
+    background: transparent;
+}
+
 .notification {
     /* GTK can't blur what is behind it, so this stays dense enough to read over windows. */
-    background: linear-gradient(to bottom, alpha(mix(@bg, @accent, 0.30), 0.88), alpha(@bg, 0.80));
+    background: linear-gradient(to bottom, alpha(mix(@bg, white, 0.12), 0.88), alpha(@bg, 0.80));
     border: 1px solid alpha(white, 0.20);
     box-shadow: inset 0 1px 0 alpha(white, 0.28), 0 6px 18px rgba(0, 0, 0, 0.35);
     border-radius: 26px;
@@ -48,16 +55,18 @@
 }
 
 .control-center {
-    background: linear-gradient(to bottom, alpha(mix(@bg, @accent, 0.22), 0.86), alpha(@bg, 0.80));
+    background: linear-gradient(to bottom, alpha(mix(@bg, white, 0.10), 0.86), alpha(@bg, 0.80));
     border: 1px solid alpha(white, 0.20);
     box-shadow: inset 0 1px 0 alpha(white, 0.28), 0 8px 26px rgba(0, 0, 0, 0.40);
     border-radius: 34px;
     padding: 16px;
 }
 
-.control-center .notification-row .notification-background {
-    background: alpha(@fg, 0.08);
-    border-radius: 18px;
+.control-center .notification-row .notification-background,
+.control-center .notification-row:focus .notification-background,
+.control-center .notification-row:hover .notification-background {
+    background: transparent;
+    box-shadow: none;
 }
 
 .widget-title {

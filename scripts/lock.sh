@@ -52,22 +52,23 @@ covered() {
 supervise() {
     exec 9>"$run.lock"
     flock -n 9 || return 0                    # somebody is already on it
+    # Lockers are started without fd 9: a helper they leave behind must never
+    # hold this lock, or every later lock would silently do nothing.
     rm -f "$state"
     if command -v qs >/dev/null 2>&1 && [ -f "$glass" ]; then
-        qs -p "$glass" >/dev/null 2>&1 &
+        qs -p "$glass" >/dev/null 2>&1 9>&- &
         local pid=$!
-        if covered 25 "$pid"; then
-            wait "$pid"
-            is unlocked && return 0
-        else
-            is unlocked && return 0
-            kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
-        fi
+        covered 25 "$pid" || is unlocked || kill -9 "$pid" 2>/dev/null
+        wait "$pid" 2>/dev/null
+        # Its fingerprint helper (same command line) can outlive it and keep the
+        # reader busy for the next locker, or for sudo.
+        pkill -KILL -U "$UID" -xf "qs -p $glass" 2>/dev/null
+        is unlocked && return 0
     fi
     local l
     for l in hyprlock swaylock; do
         command -v "$l" >/dev/null 2>&1 || continue
-        "$l" >/dev/null 2>&1 &
+        "$l" >/dev/null 2>&1 9>&- &
         local pid=$!
         sleep 0.4
         kill -0 "$pid" 2>/dev/null && echo locked >"$state"
