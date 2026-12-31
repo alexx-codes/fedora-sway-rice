@@ -550,6 +550,7 @@ EOF
     systemctl --user daemon-reload
     systemctl --user enable \
         waybar.service swaync.service swayidle.service quickshell.service \
+        glasswing-shell.service glasswing-study.service \
         autotiling.service \
         wallpaper-daemon.service wallpaper-set.service polkit-agent.service \
         cliphist-text.service cliphist-image.service \

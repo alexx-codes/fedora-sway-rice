@@ -1,0 +1,5 @@
+#%PAM-1.0
+# Fingerprint only, tried alongside the password box. Password checks use the
+# system's own /etc/pam.d/hyprlock.
+auth    required    pam_fprintd.so max-tries=1 timeout=30
+account required    pam_permit.so

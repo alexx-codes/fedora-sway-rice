@@ -1,0 +1,14 @@
+/* Written by bar-contrast.sh for the current wallpaper. */
+@define-color bar #ffffff;
+@define-color bar_mix #ffffff;
+@define-color bar_soft alpha(@bar, 0.70);
+@define-color bar_hover alpha(@bar, 0.14);
+@define-color bar_on alpha(@bar, 0.20);
+@define-color bar_red mix(@red, @bar_mix, 0);
+@define-color bar_orange mix(@orange, @bar_mix, 0);
+@define-color bar_yellow mix(@yellow, @bar_mix, 0);
+@define-color bar_green mix(@green, @bar_mix, 0);
+window#waybar {
+    background: linear-gradient(to bottom, rgba(0, 0, 0, 0.30), rgba(0, 0, 0, 0.18) 40%, rgba(0, 0, 0, 0.06) 75%, rgba(0, 0, 0, 0));
+    text-shadow: 0 0 2px rgba(0, 0, 0, 0.75), 0 1px 4px rgba(0, 0, 0, 0.7), 0 0 9px rgba(0, 0, 0, 0.5);
+}

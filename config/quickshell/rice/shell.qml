@@ -107,7 +107,7 @@ ShellRoot {
 
                 Repeater {
                     model: [
-                        { icon: "󰌾", label: "Lock",     accent: root.cAccent,  cmd: "swaylock -f" },
+                        { icon: "󰌾", label: "Lock",     accent: root.cAccent,  cmd: "~/.config/rice/scripts/lock.sh" },
                         { icon: "󰍃", label: "Logout",   accent: root.cAccent2, cmd: "swaymsg exit" },
                         { icon: "󰒲", label: "Suspend",  accent: root.cPink,    cmd: "systemctl suspend" },
                         { icon: "󰜉", label: "Reboot",   accent: root.cAccent2, cmd: "systemctl reboot" },

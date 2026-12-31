@@ -4,7 +4,7 @@
 
 configuration {
     modes:               "drun,run,window";
-    font:                "JetBrainsMono Nerd Font 12";
+    font:                "SF Pro Text, Inter, JetBrainsMono Nerd Font 12";
     show-icons:          true;
     icon-theme:          "Papirus";
     terminal:            "kitty";
@@ -41,9 +41,9 @@ window {
     anchor:           center;
     width:            42em;
     border:           1px;
-    border-radius:    6px;
-    border-color:     @border-col;
-    background-color: @bg;
+    border-radius:    26px;
+    border-color:     #ffffff33;
+    background-color: #0d0e11eb;
     padding:          16px;
 }
 
@@ -52,8 +52,8 @@ mainbox { spacing: 12px; children: [ inputbar, listview ]; }
 inputbar {
     spacing:          8px;
     padding:          9px 12px;
-    border-radius:    4px;
-    background-color: @bg-alt;
+    border-radius:    14px;
+    background-color: #ffffff14;
     children:         [ prompt, entry ];
 }
 
@@ -66,7 +66,7 @@ listview {
     fixed-height: false; spacing: 1px; cycle: true; dynamic: true;
 }
 
-element { padding: 7px 10px; spacing: 10px; border-radius: 4px; cursor: pointer; }
+element { padding: 7px 10px; spacing: 10px; border-radius: 12px; cursor: pointer; }
 element normal.normal    { background-color: transparent; text-color: @fg; }
 element alternate.normal { background-color: transparent; text-color: @fg; }
 element selected.normal  { background-color: @selected;   text-color: @fg; }
@@ -78,5 +78,5 @@ element selected.active  { background-color: @accent;     text-color: @bg; }
 element-icon { size: 1.1em; vertical-align: 0.5; }
 element-text { highlight: bold #bd8298; vertical-align: 0.5; text-color: inherit; }
 
-message  { padding: 9px; border-radius: 4px; background-color: @bg-alt; }
+message  { padding: 9px; border-radius: 12px; background-color: #ffffff14; }
 textbox  { text-color: @fg-dim; }

@@ -1,9 +1,8 @@
 // Waybar — fedora-sway-rice
 //
-// Floating islands: the bar itself is transparent and every group is a
-// rounded pill sitting over the wallpaper. Grouping is what makes this
-// readable — a flat run of 15 modules at 1440 logical px reads as noise,
-// while six pills read as six things.
+// One slim, see-through strip across the top, matching the Glasswing desktop
+// (config/quickshell/glasswing): quiet text over the wallpaper, no islands.
+// Temperature, disk, network speed, power profile and keep-awake moved into the quick controls panel.
 //
 // Polling stays restrained. An earlier revision woke the bar ~91 times a
 // minute; the intervals below are roughly a third of that. Modules that are
@@ -18,24 +17,25 @@
 // depends on which.
 {
     "layer": "top",
+    "reload_style_on_change": true,      // follows theme.css and contrast.css without a restart
     "position": "top",
     "height": 34,
-    "margin-top": 6,
-    "margin-left": 8,
-    "margin-right": 8,
-    "spacing": 6,
+    "spacing": 0,
 
-    "modules-left": ["group/link", "sway/workspaces", "sway/window"],
+    "modules-left": ["custom/session", "sway/workspaces", "sway/window"],
     "modules-center": ["group/media"],
     "modules-right": [
         "group/sysload",
+        "custom/vpn",
+        "group/link",
         "group/io",
-        "group/controls",
-        "group/time",
-        "custom/notification"
+        "custom/study",
+        "custom/controls",
+        "custom/notification",
+        "group/time"
     ],
 
-    // ---- islands --------------------------------------------------------
+    // ---- groups ---------------------------------------------------------
     "group/link": {
         "orientation": "horizontal",
         "modules": ["bluetooth", "network"]
@@ -48,17 +48,12 @@
 
     "group/sysload": {
         "orientation": "horizontal",
-        "modules": ["cpu", "memory", "temperature", "network#speed", "disk"]
+        "modules": ["cpu", "memory"]
     },
 
     "group/io": {
         "orientation": "horizontal",
         "modules": ["pulseaudio", "battery"]
-    },
-
-    "group/controls": {
-        "orientation": "horizontal",
-        "modules": ["power-profiles-daemon", "idle_inhibitor"]
     },
 
     "group/time": {
@@ -67,6 +62,23 @@
     },
 
     // ---- left -----------------------------------------------------------
+    "custom/session": {
+        "format": "󰐥",
+        "tooltip-format": "Lock, log out, restart, shut down",
+        "on-click": "~/.config/rice/scripts/powermenu.sh"
+    },
+    "custom/study": {
+        "format": "󰑴",
+        "tooltip-format": "Study plan (right-click to edit it)",
+        "on-click": "~/.config/rice/scripts/glasswing.sh study",
+        "on-click-right": "~/.config/rice/scripts/glasswing.sh study-edit"
+    },
+    "custom/controls": {
+        "format": "󰘮",
+        "tooltip-format": "Quick controls",
+        "on-click": "~/.config/rice/scripts/glasswing.sh controls"
+    },
+
     "bluetooth": {
         "format": "󰂯",
         "format-disabled": "󰂲",
@@ -94,6 +106,17 @@
         "signal": 8,
         "on-click": "~/.config/rice/scripts/connect-wifi.sh",
         "on-click-right": "kitty -e nmtui"
+    },
+
+    // Mullvad only. Event-driven (mullvad status listen), so it costs nothing
+    // while idle. The working check runs on click, never on the bar.
+    "custom/vpn": {
+        "exec": "~/.config/rice/scripts/vpn.sh watch",
+        "return-type": "json",
+        "format": "{}",
+        "escape": true,
+        "tooltip": true,
+        "on-click": "~/.config/rice/scripts/vpn.sh menu"
     },
 
     "sway/workspaces": {
@@ -148,90 +171,39 @@
     // ignore — and the bar keeps its fixed island layout.
 
     "cpu": {
-        "format": "󰻠 {usage}%",
+        "format": "󰻠 {usage}%",
         "interval": 5,
         "states": { "warning": 70, "critical": 90 },
         "on-click": "kitty -e btop"
     },
 
     "memory": {
-        "format": "󰍛 {percentage}%",
+        "format": "󰍛 {percentage}%",
         "tooltip-format": "{used:0.1f}G used / {total:0.1f}G ({percentage}%)\nswap: {swapUsed:0.1f}G",
         "interval": 10,
         "states": { "warning": 70, "critical": 90 },
         "on-click": "kitty -e btop"
     },
 
-    "temperature": {
-        // __THERMAL_ZONE__ is resolved at deploy time by install.sh, which
-        // finds the CPU package sensor rather than trusting zone 0 (often
-        // acpitz/chassis on ThinkPads — plausible-looking but wrong).
-        "thermal-zone": __THERMAL_ZONE__,
-        "critical-threshold": 85,
-        "format": "{icon} {temperatureC}°C",
-        // Real glyphs. These were three EMPTY strings in every revision up to
-        // now, so the temperature module has always rendered without an icon
-        // while every neighbouring module had one.
-        "format-icons": ["", "", ""],
-        "interval": 10
-    },
-
-    "network#speed": {
-        "format": "󰇚 {bandwidthDownBytes}",
-        "format-disconnected": "󰤮 --",
-        "tooltip-format": "down {bandwidthDownBytes}   up {bandwidthUpBytes}",
-        "interval": 5
-    },
-
-    "disk": {
-        // Percentage on the face to match the rest of the island; the number
-        // that actually matters on 512 GB of qcow2 images — free headroom —
-        // is one hover away. Images grow silently until the disk is full.
-        "path": "/",
-        "format": "󰋊 {percentage_used}%",
-        "tooltip-format": "{used} used / {total} ({percentage_used}% full)\nfree: {free}",
-        "states": { "warning": 80, "critical": 92 },
-        "interval": 120
-    },
-
     "pulseaudio": {
-        "format": "{icon} {volume}%",
-        "format-muted": "󰝟 mute",
+        "format": "{icon} {volume}%",
+        "format-muted": "󰝟 mute",
         "format-icons": { "default": ["󰕿", "󰖀", "󰕾"] },
         "on-click": "pavucontrol",
         "on-click-right": "~/.config/rice/scripts/volume.sh mute"
     },
 
     "battery": {
-        "format": "{icon} {capacity}%",
-        "format-charging": "󰂄 {capacity}%",
+        "format": "{icon} {capacity}%",
+        "format-charging": "󰂄 {capacity}%",
         "format-icons": ["󰁺", "󰁼", "󰁾", "󰂀", "󰁹"],
         "tooltip-format": "{capacity}% — {timeTo}\n{power:0.1f}W",
         "states": { "warning": 25, "critical": 10 },
         "interval": 60
     },
 
-    "power-profiles-daemon": {
-        "format": "{icon}",
-        "tooltip-format": "Power profile: {profile}\nDriver: {driver}",
-        "tooltip": true,
-        "format-icons": {
-            "default": "󰗑",
-            "performance": "󰓅",
-            "balanced": "󰾅",
-            "power-saver": "󰾆"
-        }
-    },
-
-    "idle_inhibitor": {
-        "format": "{icon}",
-        "format-icons": { "activated": "󰅶", "deactivated": "󰛊" },
-        "tooltip-format-activated": "Idle inhibited — screen will not lock",
-        "tooltip-format-deactivated": "Idle normal"
-    },
-
     "clock#date": {
-        "format": "󰃭 {:%a %b %d}",
+        "format": "{:%a %d %b}",
         "tooltip-format": "<tt><small>{calendar}</small></tt>",
         "calendar": {
             "mode": "month",
@@ -240,7 +212,7 @@
     },
 
     "clock#time": {
-        "format": "󰥔 {:%H:%M}",
+        "format": "{:%H:%M}",
         "tooltip": false
     },
 

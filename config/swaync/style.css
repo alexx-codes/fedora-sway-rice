@@ -4,33 +4,44 @@
 @import "theme.css";
 
 * {
-    font-family: "JetBrainsMono Nerd Font", sans-serif;
-    font-size: 13px;
+    font-family: "SF Pro Text", "SF Pro", "Inter", "JetBrainsMono Nerd Font", sans-serif;
+    font-size: 14px;
 }
 
 .notification-row {
     outline: none;
 }
 
+/* no grey box behind the selected notification */
+.notification-row:focus,
+.notification-row:hover,
+.notification-row:selected {
+    background: transparent;
+}
+
 .notification {
-    background: alpha(@bg-alt, 0.97);
-    border: 1px solid @border;
-    border-radius: 12px;
+    /* GTK can't blur what is behind it, so this stays dense enough to read over windows. */
+    background: linear-gradient(to bottom, alpha(mix(@bg, white, 0.12), 0.88), alpha(@bg, 0.80));
+    border: 1px solid alpha(white, 0.20);
+    box-shadow: inset 0 1px 0 alpha(white, 0.28), 0 6px 18px rgba(0, 0, 0, 0.35);
+    border-radius: 26px;
     margin: 6px;
     padding: 0;
 }
 
 .notification-content {
-    padding: 8px;
+    padding: 12px 14px;
 }
 
 .notification .summary {
-    color: @fg;
-    font-weight: bold;
+    color: white;
+    font-size: 15px;
+    font-weight: 700;
 }
 
 .notification .body {
-    color: @fg-dim;
+    color: alpha(white, 0.86);
+    font-weight: 500;
 }
 
 .notification.critical {
@@ -38,35 +49,40 @@
 }
 
 .close-button {
-    background: @bg-hl;
-    color: @fg;
-    border-radius: 8px;
+    background: alpha(white, 0.18);
+    color: white;
+    border-radius: 99px;
 }
 
 .control-center {
-    background: alpha(@bg, 0.96);
-    border: 1px solid @border;
-    border-radius: 14px;
-    padding: 8px;
+    background: linear-gradient(to bottom, alpha(mix(@bg, white, 0.10), 0.86), alpha(@bg, 0.80));
+    border: 1px solid alpha(white, 0.20);
+    box-shadow: inset 0 1px 0 alpha(white, 0.28), 0 8px 26px rgba(0, 0, 0, 0.40);
+    border-radius: 34px;
+    padding: 16px;
 }
 
-.control-center .notification-row .notification-background {
-    background: @bg-alt;
-    border-radius: 12px;
+.control-center .notification-row .notification-background,
+.control-center .notification-row:focus .notification-background,
+.control-center .notification-row:hover .notification-background {
+    background: transparent;
+    box-shadow: none;
 }
 
 .widget-title {
-    color: @accent2;
-    font-weight: bold;
+    color: white;
+    font-size: 19px;
+    font-weight: 700;
     margin: 8px;
 }
 
 .widget-title > button {
-    background: @bg-hl;
-    color: @fg;
+    background: alpha(white, 0.16);
+    color: white;
+    font-size: 13px;
     border: none;
-    border-radius: 8px;
-    padding: 2px 10px;
+    border-radius: 99px;
+    padding: 5px 16px;
 }
 
 .widget-dnd {
@@ -75,16 +91,16 @@
 }
 
 .widget-dnd > switch {
-    background: @bg-hl;
-    border-radius: 10px;
+    background: alpha(white, 0.18);
+    border-radius: 99px;
 }
 
 .widget-dnd > switch:checked {
-    background: @pink;
+    background: @accent;
 }
 
 .widget-mpris .widget-mpris-player {
-    background: @bg-alt;
-    border-radius: 12px;
+    background: alpha(@fg, 0.08);
+    border-radius: 18px;
     color: @fg;
 }

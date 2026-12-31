@@ -3,6 +3,7 @@
 # running, fall back to an equivalent rofi menu so power actions always work.
 set -u
 
+qs -p "$HOME/.config/quickshell/glasswing/shell.qml" ipc call powermenu toggle >/dev/null 2>&1 && exit 0
 if command -v qs >/dev/null 2>&1 && qs -c rice ipc call powermenu toggle >/dev/null 2>&1; then
     exit 0
 fi

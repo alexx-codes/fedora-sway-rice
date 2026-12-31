@@ -41,7 +41,7 @@
 | Keys | Action |
 |------|--------|
 | `$mod+Return` | Open a terminal (kitty) on the current workspace |
-| `$mod+a` | App launcher (rofi) |
+| `$mod+a` | App launcher |
 | `$mod+Shift+c` | Jump to workspace 2 and launch/focus VS Code |
 | `$mod+b` | Open your default browser (whatever xdg-settings reports) |
 | `$mod+Shift+v` | Jump to workspace 4 and launch/focus virt-manager |
@@ -49,6 +49,8 @@
 | `$mod+e` | Open the file manager (yazi, in kitty) |
 | `$mod+p` | Clipboard history picker (cliphist via rofi) |
 | `$mod+n` | Toggle the notification / control center panel |
+| `$mod+d` | Open / close the study plan |
+| `$mod+c` | Open / close quick controls (Wi-Fi, VPN, volume, brightness, ...) |
 
 ## Media & brightness
 
