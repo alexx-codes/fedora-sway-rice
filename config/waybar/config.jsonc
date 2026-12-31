@@ -17,6 +17,7 @@
 // depends on which.
 {
     "layer": "top",
+    "reload_style_on_change": true,      // follows theme.css and contrast.css without a restart
     "position": "top",
     "height": 34,
     "spacing": 0,

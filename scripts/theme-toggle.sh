@@ -84,8 +84,7 @@ client.focused_inactive #$BORDER #$BG_ALT #$FG_DIM #$BORDER #$BORDER; \
 client.unfocused #$BORDER #$BG_ALT #$MUTED #$BORDER #$BORDER; \
 client.urgent #$RED #$RED #$BG #$RED #$RED"
 
-# --- 4. waybar: SIGUSR2 = reload config + css ------------------------------
-step waybar pkill -USR2 -x waybar
+# --- 4. waybar follows its css files by itself (reload_style_on_change) ----
 
 # --- 5. live-recolor open foot terminals via OSC sequences -----------------
 # New terminals pick colors up from the config include; running ones get the

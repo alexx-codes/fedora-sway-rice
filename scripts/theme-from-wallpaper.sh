@@ -69,8 +69,8 @@ cp "$RICE/theme/colors.css" "$HOME/.config/waybar/theme.css" 2>/dev/null || true
 cp "$RICE/theme/colors.css" "$HOME/.config/swaync/theme.css" 2>/dev/null || true
 cp "$RICE/theme/rofi.rasi" "$HOME/.config/rofi/config.rasi" 2>/dev/null || true
 
-# SIGUSR2 makes waybar reload its CSS in place — no restart, no gap in the bar.
-pkill -SIGUSR2 waybar 2>/dev/null || true
+# Waybar follows theme.css by itself (reload_style_on_change). Do not send it
+# SIGUSR2: 0.15 can crash on it.
 swaync-client -rs 2>/dev/null || true
 
 # sway colors are an include, so a reload is what picks them up.

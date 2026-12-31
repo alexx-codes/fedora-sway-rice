@@ -42,8 +42,9 @@ include ~/.config/rice/theme/sway-colors.conf
 
 default_border pixel 2
 default_floating_border pixel 2
-gaps inner 12
-gaps outer 6
+# Same gap between windows as around them.
+gaps inner 10
+gaps outer 0
 smart_gaps on
 smart_borders on
 titlebar_padding 6 3

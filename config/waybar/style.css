@@ -3,14 +3,15 @@
  * It is either the static Ashfall palette or a wallpaper-derived one; nothing
  * below cares which, because both define the same tokens.
  *
- * One see-through strip: white text straight on the wallpaper, held by a
- * soft dark shadow. Modules have no surface.
+ * One see-through strip: text straight on the wallpaper, white or
+ * near-black depending on how bright the picture is (contrast.css). Modules have no surface.
  *
  * Color is still spent only where it carries meaning: warning, critical,
  * charging, failed units. Those rules are unchanged by the restyle, and are
  * deliberately NOT wallpaper-derived — a critical-battery badge that turns
  * wallpaper-brown is decoration, not a warning. */
 @import "theme.css";
+@import "contrast.css";   /* written by scripts/bar-contrast.sh; must exist */
 
 * {
     font-family: "SF Pro Text", "SF Pro", "Inter", "JetBrainsMono Nerd Font Propo", "Symbols Nerd Font", sans-serif;
@@ -24,11 +25,8 @@
 }
 
 window#waybar {
-    /* MacShell's "feather": no strip, just a fade that is gone by the bottom edge. */
-    background: linear-gradient(to bottom, rgba(0, 0, 0, 0.30), rgba(0, 0, 0, 0.18) 40%, rgba(0, 0, 0, 0.06) 75%, rgba(0, 0, 0, 0));
-    color: white;
-    /* No strip behind the text, so the shadow alone has to carry it over a bright sky. */
-    text-shadow: 0 0 2px rgba(0, 0, 0, 0.75), 0 1px 4px rgba(0, 0, 0, 0.7), 0 0 9px rgba(0, 0, 0, 0.5);
+    /* The shade and the text shadow come from contrast.css: a fade, no strip. */
+    color: @bar;
 }
 
 window#waybar.hidden { opacity: 0.0; }
@@ -38,7 +36,7 @@ window#waybar.hidden { opacity: 0.0; }
 #custom-session, #custom-study, #custom-controls, #custom-notification {
     background: transparent;
     padding: 0;
-    color: white;
+    color: @bar;
 }
 #custom-session { padding: 0 10px 0 16px; font-size: 18px; }
 #custom-study, #custom-controls, #custom-notification {
@@ -48,7 +46,7 @@ window#waybar.hidden { opacity: 0.0; }
     border-radius: 6px;
 }
 #custom-session:hover { color: @accent; }
-#custom-study:hover, #custom-controls:hover, #custom-notification:hover { background: rgba(255, 255, 255, 0.14); }
+#custom-study:hover, #custom-controls:hover, #custom-notification:hover { background: @bar_hover; }
 #window { padding: 0 10px; font-weight: 600; }      /* the app you are in stands out */
 #time { padding-right: 6px; }
 
@@ -72,21 +70,21 @@ window#waybar.hidden { opacity: 0.0; }
 /* ---- left ------------------------------------------------------------- */
 /* Everything on the strip is white; colour appears only when something needs
  * attention or is switched off. */
-#bluetooth { color: white; }
+#bluetooth { color: @bar; }
 #bluetooth.disabled,
-#bluetooth.off { color: @muted; }
-#network { color: white; }
-#network.disconnected { color: @orange; }
+#bluetooth.off { color: @bar_soft; }
+#network { color: @bar; }
+#network.disconnected { color: @bar_orange; }
 
 /* VPN: connected is white like the rest, connecting is yellow, and
  * not-connected is orange so an open tunnel is hard to miss. */
-#custom-vpn.connected { color: white; }
-#custom-vpn.connecting { color: @yellow; }
-#custom-vpn.disconnected { color: @orange; }
+#custom-vpn.connected { color: @bar; }
+#custom-vpn.connecting { color: @bar_yellow; }
+#custom-vpn.disconnected { color: @bar_orange; }
 
 /* network#speed is a second instance of the same module. */
-#network.speed { color: white; }
-#network.speed.disconnected { color: @muted; }
+#network.speed { color: @bar; }
+#network.speed.disconnected { color: @bar_soft; }
 
 #workspaces { padding: 0 4px; }
 
@@ -95,15 +93,15 @@ window#waybar.hidden { opacity: 0.0; }
     border-radius: 6px;
     padding: 0 9px;
     margin: 4px 1px;
-    color: rgba(255, 255, 255, 0.70);
+    color: @bar_soft;
     /* GTK draws a subtle inset on buttons by default; flatten it. */
     box-shadow: none;
     text-shadow: none;
 }
 
 #workspaces button:hover {
-    background: rgba(255, 255, 255, 0.14);
-    color: white;
+    background: @bar_hover;
+    color: @bar;
     box-shadow: none;
     text-shadow: none;
 }
@@ -111,8 +109,8 @@ window#waybar.hidden { opacity: 0.0; }
 /* The focused workspace gets the same soft pill as a hover (from MacShell). */
 #workspaces button.focused,
 #workspaces button.visible {
-    background: rgba(255, 255, 255, 0.20);
-    color: white;
+    background: @bar_on;
+    color: @bar;
     font-weight: 600;
 }
 
@@ -122,7 +120,7 @@ window#waybar.hidden { opacity: 0.0; }
     font-weight: 600;
 }
 
-#window { color: white; }
+#window { color: @bar; }
 
 /* No title means no island — an empty pill is worse than nothing. */
 window#waybar.empty #window {
@@ -153,9 +151,9 @@ window#waybar.empty #window {
 #custom-media {
     background: transparent;
     padding: 0 14px 0 20px;
-    color: white;
+    color: @bar;
 }
-#custom-media.paused { color: @muted; }
+#custom-media.paused { color: @bar_soft; }
 /* Empty text ({"text":""}) already hides the widget; this is belt-and-braces
  * so a 0-content box can never paint a bare pill mid-transition. */
 #custom-media.empty {
@@ -165,23 +163,23 @@ window#waybar.empty #window {
 }
 
 /* ---- right ------------------------------------------------------------ */
-#clock { color: white; }
+#clock { color: @bar; }
 #clock.time { font-weight: 600; }
 
 /* Meaningful color only — these are the things worth interrupting for. */
 
 #cpu.warning, #memory.warning, #disk.warning, #battery.warning {
-    color: @orange;
+    color: @bar_orange;
 }
 
 #cpu.critical, #memory.critical, #disk.critical,
 #temperature.critical, #battery.critical {
-    color: @red;
+    color: @bar_red;
     font-weight: 600;
 }
 
-#battery.charging { color: @green; }
-#pulseaudio.muted { color: @muted; }
+#battery.charging { color: @bar_green; }
+#pulseaudio.muted { color: @bar_soft; }
 
 tooltip {
     background: @bg-alt;

@@ -10,6 +10,7 @@ import "study.js" as S
 
 PanelWindow {
     id: win
+    property bool live: true             // is the desktop in view?
     readonly property size scr: Qt.size(screen ? screen.width : 1920, screen ? screen.height : 1200)
     anchors { top: true; left: true; right: true; bottom: true }
     exclusionMode: ExclusionMode.Ignore
@@ -68,7 +69,7 @@ PanelWindow {
             // instead of 30 frames a second.
             id: clockW
             readonly property real u: width / 158
-            SystemClock { id: secs; precision: SystemClock.Seconds }
+            SystemClock { id: secs; precision: SystemClock.Seconds; enabled: win.live }     // no ticking behind windows
             readonly property var tickGeo: {
                 const W = width, H = height, inset = 9 * u, L = 5.6 * u, out = [];
                 const hw = W / 2 - inset, hh = H / 2 - inset, cr = Math.max(4 * u, 38 - inset), cx = hw - cr, cy = hh - cr;

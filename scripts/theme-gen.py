@@ -194,9 +194,9 @@ def gen_sway(t):
     return "\n".join([
         "# GENERATED from theme/colors.env by scripts/theme-gen.py",
         "# border | background | text | indicator | child_border",
-        f"client.focused          #{t['ACCENT']} #{t['BG_HL']} #{t['FG']} #{t['ACCENT2']} #{t['ACCENT']}",
-        f"client.focused_inactive #{t['BORDER']} #{t['BG_ALT']} #{t['FG_DIM']} #{t['BORDER']} #{t['BORDER']}",
-        f"client.unfocused        #{t['BORDER']} #{t['BG_ALT']} #{t['MUTED']} #{t['BORDER']} #{t['BORDER']}",
+        f"client.focused          #{t['ACCENT']} #{t['BG_HL']} #{t['FG']} #{t['ACCENT2']} #{t['ACCENT']}d9",
+        f"client.focused_inactive #{t['BORDER']} #{t['BG_ALT']} #{t['FG_DIM']} #{t['BORDER']} #ffffff24",
+        f"client.unfocused        #{t['BORDER']} #{t['BG_ALT']} #{t['MUTED']} #{t['BORDER']} #ffffff24",
         f"client.urgent           #{t['RED']} #{t['RED']} #{t['BG']} #{t['RED']} #{t['RED']}",
     ]) + "\n"
 
@@ -208,7 +208,7 @@ ROFI_BASE = """\
 
 configuration {
     modes:               "drun,run,window";
-    font:                "JetBrainsMono Nerd Font 12";
+    font:                "SF Pro Text, Inter, JetBrainsMono Nerd Font 12";
     show-icons:          true;
     icon-theme:          "Papirus";
     terminal:            "kitty";
@@ -255,9 +255,9 @@ window {{
     anchor:           center;
     width:            42em;
     border:           1px;
-    border-radius:    6px;
-    border-color:     @border-col;
-    background-color: @bg;
+    border-radius:    26px;
+    border-color:     #ffffff33;
+    background-color: {c['bg']}eb;
     padding:          16px;
 }}
 
@@ -266,8 +266,8 @@ mainbox {{ spacing: 12px; children: [ inputbar, listview ]; }}
 inputbar {{
     spacing:          8px;
     padding:          9px 12px;
-    border-radius:    4px;
-    background-color: @bg-alt;
+    border-radius:    14px;
+    background-color: #ffffff14;
     children:         [ prompt, entry ];
 }}
 
@@ -280,7 +280,7 @@ listview {{
     fixed-height: false; spacing: 1px; cycle: true; dynamic: true;
 }}
 
-element {{ padding: 7px 10px; spacing: 10px; border-radius: 4px; cursor: pointer; }}
+element {{ padding: 7px 10px; spacing: 10px; border-radius: 12px; cursor: pointer; }}
 element normal.normal    {{ background-color: transparent; text-color: @fg; }}
 element alternate.normal {{ background-color: transparent; text-color: @fg; }}
 element selected.normal  {{ background-color: @selected;   text-color: @fg; }}
@@ -292,7 +292,7 @@ element selected.active  {{ background-color: @accent;     text-color: @bg; }}
 element-icon {{ size: 1.1em; vertical-align: 0.5; }}
 element-text {{ highlight: bold {c['pink']}; vertical-align: 0.5; text-color: inherit; }}
 
-message  {{ padding: 9px; border-radius: 4px; background-color: @bg-alt; }}
+message  {{ padding: 9px; border-radius: 12px; background-color: #ffffff14; }}
 textbox  {{ text-color: @fg-dim; }}
 """
 

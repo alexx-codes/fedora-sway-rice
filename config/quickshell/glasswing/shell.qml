@@ -37,11 +37,15 @@ ShellRoot {
     }
     Timer { id: again; interval: 3000; onTriggered: { events.running = true; soon.restart(); } }
 
-    Widgets { id: widgets; screen: Quickshell.screens[0] || null }
+    Widgets { id: widgets; screen: Quickshell.screens[0] || null; live: !screen || root.empty[screen.name] !== false }
     Variants { id: docks; model: Quickshell.screens; Dock { workspaceEmpty: root.empty[modelData.name] === true } }
-    // Keep the login screen's copy of the wallpaper and accent fresh.
+    // Follow the wallpaper: bar text colour, and the login screen's copy.
     Connections { target: Theme; function onWallpaperChanged() { greeter.restart(); } function onPalChanged() { greeter.restart(); } }
-    Timer { id: greeter; interval: 3000; running: true; onTriggered: Quickshell.execDetached([Theme.scripts + "sync-login-screen.sh"]) }
+    Timer { id: greeter; interval: 3000; running: true; onTriggered: { Quickshell.execDetached([Theme.scripts + "bar-contrast.sh"]); Quickshell.execDetached([Theme.scripts + "sync-login-screen.sh"]); } }
+    Variants { model: Quickshell.screens; Corners {} }
+    Launcher { id: launcher; pins: docks.instances[0] ? docks.instances[0].pinned : [] }
+    PowerMenu { id: power }
+    Osd { id: osd }
     ControlCentre { id: controls; onResetWidgets: widgets.reset() }
     // The dock surface is always mapped, so the inhibitor outlives the panel.
     IdleInhibitor { enabled: controls.awake; window: docks.instances[0] || null }
@@ -49,5 +53,17 @@ ShellRoot {
         target: "controls"
         function toggle(): void { controls.shown = !controls.shown; }
         function hide(): void { controls.shown = false; }
+    }
+    IpcHandler {
+        target: "launcher"
+        function toggle(): void { launcher.shown = !launcher.shown; }
+    }
+    IpcHandler {
+        target: "powermenu"
+        function toggle(): void { power.shown = !power.shown; }
+    }
+    IpcHandler {
+        target: "osd"
+        function display(kind: string, value: int): void { osd.display(kind, value); }
     }
 }

@@ -41,7 +41,7 @@
 | Keys | Action |
 |------|--------|
 | `$mod+Return` | Open a terminal (kitty) on the current workspace |
-| `$mod+a` | App launcher (rofi) |
+| `$mod+a` | App launcher |
 | `$mod+Shift+c` | Jump to workspace 2 and launch/focus VS Code |
 | `$mod+b` | Open your default browser (whatever xdg-settings reports) |
 | `$mod+Shift+v` | Jump to workspace 4 and launch/focus virt-manager |

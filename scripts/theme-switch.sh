@@ -324,7 +324,7 @@ apply_theme() { # apply_theme <slug> <reload: 1|0>
             [ -n "$icons" ]  && gsettings set org.gnome.desktop.interface icon-theme "$icons" 2>/dev/null || true
             [ -n "$scheme" ] && gsettings set org.gnome.desktop.interface color-scheme "$scheme" 2>/dev/null || true
         fi
-        pkill -USR2 -x waybar 2>/dev/null || true      # reload css in place
+        # waybar follows theme.css by itself; SIGUSR2 can crash 0.15
         pkill -USR1 -x kitty  2>/dev/null || true      # kitty re-reads its config
         swaync-client -rs >/dev/null 2>&1 || true
         if command -v qs >/dev/null 2>&1; then
