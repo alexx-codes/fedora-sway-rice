@@ -39,6 +39,9 @@ ShellRoot {
 
     Widgets { id: widgets; screen: Quickshell.screens[0] || null }
     Variants { id: docks; model: Quickshell.screens; Dock { workspaceEmpty: root.empty[modelData.name] === true } }
+    // Keep the login screen's copy of the wallpaper and accent fresh.
+    Connections { target: Theme; function onWallpaperChanged() { greeter.restart(); } function onPalChanged() { greeter.restart(); } }
+    Timer { id: greeter; interval: 3000; running: true; onTriggered: Quickshell.execDetached([Theme.scripts + "sync-login-screen.sh"]) }
     ControlCentre { id: controls; onResetWidgets: widgets.reset() }
     // The dock surface is always mapped, so the inhibitor outlives the panel.
     IdleInhibitor { enabled: controls.awake; window: docks.instances[0] || null }

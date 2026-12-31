@@ -1,0 +1,11 @@
+[SddmGreeterTheme]
+Name=Glasswing
+Description=Login screen that matches the Glasswing lock screen
+Type=sddm-theme
+Version=1.0
+License=MIT
+Theme-Id=glasswing
+Theme-API=2.0
+QtVersion=6
+MainScript=Main.qml
+ConfigFile=theme.conf
