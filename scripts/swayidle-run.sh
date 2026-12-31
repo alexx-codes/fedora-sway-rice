@@ -25,8 +25,9 @@ read_value() {   # read_value NAME -> prints the number, or nothing if absent/in
     sed -n -E "s/^${1}=([0-9]{1,3})[[:space:]]*\$/\\1/p" "$conf" | tail -n 1
 }
 
-v=$(read_value LOCK_MINUTES);        [ -n "$v" ] && lock_min=$v
-v=$(read_value SCREEN_OFF_MINUTES);  [ -n "$v" ] && off_min=$v
+# 10# forces decimal: "08" is an invalid octal in $(( )) (it aborts the timeout) and "010" would mean 8
+v=$(read_value LOCK_MINUTES);        [ -n "$v" ] && lock_min=$((10#$v))
+v=$(read_value SCREEN_OFF_MINUTES);  [ -n "$v" ] && off_min=$((10#$v))
 
 # sanity: 0..240, and the screen may only turn off AFTER the lock has engaged
 if [ "$lock_min" -gt 240 ] || [ "$off_min" -gt 240 ] ||
@@ -43,6 +44,10 @@ if [ "$off_min" -gt 0 ]; then
            resume 'swaymsg "output * power on"')
 fi
 # always lock before suspend, whatever the idle settings say
+# On battery only: dim after 2 minutes, screen off after 6, sleep after 15.
+args+=(timeout 120 "$dir/idle-battery.sh dim" resume "$dir/idle-battery.sh undim"
+       timeout 360 "$dir/idle-battery.sh off" resume 'swaymsg "output * power on"'
+       timeout 900 "$dir/idle-battery.sh sleep")
 args+=(before-sleep "$dir/lock.sh --pre-sleep")
 
 if [ "${1:-}" = "--print" ]; then

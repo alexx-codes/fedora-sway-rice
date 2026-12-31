@@ -166,7 +166,15 @@ class TestParityWithTheWrapper(unittest.TestCase):
             out = subprocess.run(["bash", str(WRAPPER), "--print"], capture_output=True, text=True,
                                  env={"RICE_IDLE_CONF": str(conf), "HOME": d, "PATH": "/usr/bin:/bin"}).stdout
         words = shlex.split(out)
-        return [int(words[i + 1]) // 60 for i, w in enumerate(words) if w == "timeout"]
+        return [int(words[i + 1]) // 60 for i, w in enumerate(words)
+                if w == "timeout" and "idle-battery.sh" not in words[i + 2]]     # fixed battery-only steps
+
+    def test_battery_steps(self):
+        out = subprocess.run(["bash", str(WRAPPER), "--print"], capture_output=True, text=True).stdout
+        words = shlex.split(out)
+        steps = [(int(words[i + 1]), words[i + 2].split()[-1]) for i, w in enumerate(words)
+                 if w == "timeout" and "idle-battery.sh" in words[i + 2]]
+        self.assertEqual(steps, [(120, "dim"), (360, "off"), (900, "sleep")])
 
     def test_values_the_app_writes_are_what_the_wrapper_uses(self):
         for lock, off in ((10, 15), (5, 8), (1, 2), (30, 45), (0, 20), (15, 0)):
