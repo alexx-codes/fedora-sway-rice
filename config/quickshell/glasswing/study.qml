@@ -60,37 +60,35 @@ ShellRoot {
             readonly property string date: before ? store.d.start : store.today
             readonly property var list: S.sessions(store.d, date, store.today)
             readonly property var next: list.find(s => !S.isDone(store.d, date, s.id) && !S.isSkipped(store.d, date, s.id)) || null
-            readonly property color tone: next ? Theme.subject(next.track) : Theme.green
             readonly property int mins: S.weekMinutes(store.d, date)
-            Glass { anchors.fill: parent; radius: 38; gx: card.x; gy: card.y; screenSize: small.scr }
+            Pane { anchors.fill: parent; gx: card.x; gy: card.y; screenSize: small.scr }
             MouseArea { anchors.fill: parent; cursorShape: card.dragging ? Qt.ClosedHandCursor : Qt.PointingHandCursor; onClicked: root.large = true }
-            Rectangle {
-                id: badge
-                x: 22; y: 20; width: 50; height: 50; radius: 16
-                gradient: Gradient { GradientStop { position: 0; color: Qt.lighter(card.tone, 1.15) } GradientStop { position: 1; color: Qt.darker(card.tone, 1.2) } }
-                Text { anchors.centerIn: parent; font.family: Theme.icons; font.pixelSize: 25; color: "#14161c"
-                       text: !card.next ? "\uf00c" : ({ aws: "\uf0c2", red: "\uf0e7", blue: "\uf132", build: "\uf0ad" })[card.next.track] || "\uf02d" }
-            }
-            Column {
-                anchors { left: badge.right; leftMargin: 14; right: ring.left; rightMargin: 10 } y: 20; spacing: 2
-                Label { width: parent.width; font.weight: Font.Bold; font.pixelSize: 14; color: Theme.dim
-                        text: !card.next ? "Study" : (card.before ? "Starts " + Qt.formatDate(new Date(card.date + "T12:00:00"), "ddd d MMM") + "  ·  " : "") + store.d.tracks[card.next.track].name }
-                Label { width: parent.width; font.pixelSize: 19; font.weight: Font.Bold; wrapMode: Text.Wrap; maximumLineCount: 2; lineHeight: 0.95
+            Item {
+                anchors { fill: parent; margins: Theme.inset }
+                WText { size: 13; font.weight: Font.Medium; level: 1
+                        text: card.next ? "Up next, " + (card.date === store.today ? "today" : Qt.formatDate(new Date(card.date + "T12:00:00"), "ddd d MMM")) : "Study" }
+                WText { anchors.right: parent.right; size: 13; level: 2; text: S.hours(card.mins) + " of " + S.hours(store.d.goal) }
+                WText { y: 22; width: parent.width; size: 22; font.weight: Font.Medium
                         text: card.next ? S.topic(store.d, card.next.track, card.date) : card.list.length ? "Done for today" : "Free day" }
+                WText { y: 54; width: parent.width; level: 1; visible: card.next !== null; text: card.next ? store.d.tracks[card.next.track].name + ", " + card.next.minutes + " min" : "" }
+                Row {               // the week: accent = done, grey = planned, faint = free
+                    id: week
+                    anchors.bottom: parent.bottom; width: parent.width; spacing: 6
+                    Repeater {
+                        model: 7
+                        Column {
+                            id: wd
+                            required property int index
+                            readonly property string day: S.add(S.monday(card.date), index)
+                            readonly property var l: S.sessions(store.d, day, store.today).filter(s => !S.isSkipped(store.d, day, s.id))
+                            readonly property bool done: l.length > 0 && l.every(s => S.isDone(store.d, day, s.id))
+                            width: (week.width - 36) / 7; spacing: 6
+                            Rectangle { width: parent.width; height: 6; radius: 3; color: wd.done ? Theme.accent : Qt.rgba(1, 1, 1, wd.l.length ? 0.38 : 0.10) }
+                            WText { width: parent.width; horizontalAlignment: Text.AlignHCenter; size: 13; font.weight: wd.day === store.today ? Font.DemiBold : Font.Normal; level: wd.day === store.today ? 0 : 2; text: S.DAYS[wd.index].charAt(0) }
+                        }
+                    }
+                }
             }
-            Canvas {               // hours this week against the goal
-                id: ring
-                anchors { right: parent.right; rightMargin: 20 } y: 18; width: 58; height: 58
-                property real frac: Math.min(1, card.mins / Math.max(1, store.d.goal))
-                property color c: card.tone
-                onFracChanged: requestPaint()
-                onCChanged: requestPaint()
-                onPaint: { const x = getContext("2d"), m = width / 2; x.reset(); x.lineWidth = 6; x.lineCap = "round";
-                    x.strokeStyle = "rgba(255,255,255,0.25)"; x.beginPath(); x.arc(m, m, m - 4, 0, 7); x.stroke();
-                    if (frac > 0) { x.strokeStyle = c; x.beginPath(); x.arc(m, m, m - 4, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * frac); x.stroke(); } }
-                Label { anchors.centerIn: parent; text: S.hours(card.mins); font.pixelSize: 14; font.weight: Font.Bold }
-            }
-            StudyWeek { x: 14; anchors.bottom: parent.bottom; anchors.bottomMargin: 16; width: parent.width - 28; store: store; date: card.date; compact: true; onPicked: root.large = true }
         }
     }
     StudyPanel { id: panel; store: store; shown: root.large; screen: Quickshell.screens[0] || null; onDismissed: root.large = false }

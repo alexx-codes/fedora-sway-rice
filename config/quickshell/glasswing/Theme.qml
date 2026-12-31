@@ -40,10 +40,11 @@ Singleton {
     readonly property int colY: 54
     readonly property int colW: 420
     readonly property int gap: 12
+    readonly property int inset: 20              // the one margin inside every widget
     readonly property int tileH: 204
-    readonly property int calH: 372
-    readonly property int studyH: 192
-    readonly property int notesH: 192
+    readonly property int calH: 324
+    readonly property int studyH: 180
+    readonly property int notesH: 180
     readonly property int studyY: colY + tileH + calH + gap * 2
 
     FileView {
